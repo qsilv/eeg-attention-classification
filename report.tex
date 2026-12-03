@@ -24,88 +24,112 @@
 
 \section{Introduction and Motivation}
 
-I recently joined NeuraXtension, a student neuroscience club. The club is currently exploring projects involving brain-computer interfaces (BCIs), and one idea that came up was building an attention state classifier using electroencephalogram (EEG) data. This inspired the topic of my project: I wanted to investigate how well classical machine learning methods perform when constrained to the hardware specifications of the NeuroPawn, a budget consumer EEG helmet with 8 dry electrodes sampling at 125~Hz. The electrodes are not fixed: they can be moved to any position on the helmet, so choosing where to put them is part of the problem.
+I recently joined NeuraXtension, a student neuroscience club. The club is exploring brain-computer interfaces (BCIs), and one idea was to build a program that tells from brain signals (EEG) whether someone is paying attention. That became this project.
 
-Most published EEG classification research uses medical-grade equipment with 32--64 electrodes at high sampling rates. The question I set out to answer is whether classical ML techniques can still distinguish between focused and unfocused mental states when limited to just 8 channels and a low sampling rate.
+I wanted to know how well classical machine learning works on the NeuroPawn, a low-cost EEG helmet. It has only 8 dry electrodes and records 125 samples per second (125~Hz). The electrodes can be moved anywhere on the helmet, so deciding where to put them is part of the problem.
 
-The project went through several phases, and each one changed my understanding of the results. This report follows them in order: the original pipeline (Phase~1), fixing the method (Phase~2), adjusting the electrode locations (Phase~3), the final results (Phase~4), and understanding why some people are harder to read (Phase~5). Figure~\ref{fig:phases} summarizes the main numbers.
+Most EEG research uses medical-grade equipment with 32 to 64 electrodes and much faster sampling. My question was simple: with only 8 electrodes and slow sampling, can classical methods still tell focused from unfocused?
+
+The project went through several phases, and each one changed how I understood the results. This report follows them in order:
+\begin{enumerate}
+    \item the original pipeline,
+    \item fixing the method,
+    \item adjusting the electrode locations,
+    \item the final results,
+    \item why some people are harder to read than others.
+\end{enumerate}
+Figure~\ref{fig:phases} summarizes the main numbers.
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.85\textwidth]{results/figures/phase_summary.png}
-    \caption{Mean test accuracy across the phases of the project. The final result uses the electrode layout chosen in Phase~3.}
+    \caption{Average test accuracy in each phase of the project. The final result uses the electrode layout chosen in Phase~3.}
     \label{fig:phases}
 \end{figure}
 
 \section{Data Acquisition}
 
-Finding suitable data proved to be one of the most difficult parts of the project. I initially searched Kaggle but found only heavily pre-processed, single-purpose datasets, and for ones that matched attention state the only one I found ended up being poorly structured and subpar in quality. I needed a competent dataset to build a realistic BCI pipeline from scratch.
+Finding good data was one of the hardest parts of the project. Kaggle only had heavily pre-processed, single-purpose datasets. The one attention dataset I found there was poorly organized and low quality.
 
-I eventually found the XJTU-EEG MEMA (Multi-label EEG for Mental Attention states) dataset: 20 subjects, 12 trials each, totalling about 900 minutes of EEG in the trial files used here. However, the dataset was hosted exclusively on Baidu Pan, a Chinese cloud platform that is effectively inaccessible from North America without a local phone number. I found someone on a subreddit willing to download the data from Baidu and transfer it to me. I paid them \$16 in Ethereum. The full dataset was approximately 90~GB.
+I eventually found the XJTU-EEG MEMA dataset (Multi-label EEG for Mental Attention states). It has 20 people, 12 recordings each, about 900 minutes of EEG in total. The catch was that it was only on Baidu Pan, a Chinese cloud service that is very hard to use from North America without a Chinese phone number. I found someone on Reddit who downloaded it for me, and paid them \$16 in Ethereum. The full dataset was about 90~GB.
 
-Each subject completed four rounds, and each round contains one trial of each state. According to the dataset paper, the tasks were:
+Each person did four rounds. Each round has one recording of each of three tasks:
 \begin{itemize}
     \item \textbf{Attentive} (\texttt{a}, 5 minutes): watch a clip from a machine-learning lecture, then answer a question about it.
     \item \textbf{Relaxed} (\texttt{r}, 5 minutes): watch a scenery video with relaxing music.
     \item \textbf{Neutral} (\texttt{n}, 1 minute): watch a blank video.
 \end{itemize}
-Attentive trials are labelled \emph{focused} (1); neutral and relaxed trials are labelled \emph{unfocused} (0). About 46\% of the recorded time is ``focused''. The recording used 32 channels: 29 EEG electrodes, a reference electrode (CPz), and two horizontal eye-movement (EOG) channels. Because all 29 EEG positions were recorded, I can simulate any 8-electrode NeuroPawn layout by keeping only those 8 channels.
+I label attentive recordings as \emph{focused} and the other two as \emph{unfocused}. About 46\% of the recorded time is focused.
+
+The recordings have 32 channels: 29 EEG electrodes, one reference electrode (CPz) that the others are measured against, and two channels that track horizontal eye movement (called EOG). Because all 29 electrode positions were recorded, I can imitate any 8-electrode NeuroPawn layout by keeping just those 8 channels.
 
 \section{The Pipeline}
 
-The final pipeline has four steps, each its own script.
+The final pipeline has four steps, each in its own script.
 
-\textbf{Preprocessing} (\texttt{data\_processing.py}). For each trial, keep the 8 electrodes of the chosen layout, downsample from 500~Hz to 125~Hz (\texttt{scipy.signal.decimate}, which applies an anti-aliasing filter first), and band-pass filter between 0.5 and 45~Hz (4th-order Butterworth, zero-phase) to remove slow drift and high-frequency noise. Each trial is saved as one continuous signal.
-
-\textbf{Windows and features} (\texttt{feature\_extraction.py}). Each trial is cut into 4-second windows that overlap by half. From each window I extract 11 features per electrode (88 in total):
+\textbf{1. Cleaning the signal} (\texttt{data\_processing.py}). For each recording:
 \begin{itemize}
-    \item \textbf{Band powers} (5): how much Delta (0.5--4~Hz), Theta (4--8~Hz), Alpha (8--13~Hz), Beta (13--30~Hz) and Gamma (30--45~Hz) activity there is, computed with Welch's method and log-transformed.
-    \item \textbf{Band ratios} (3): Alpha/Beta, Theta/Beta and Theta/Alpha, which prior literature has linked to attention and ADHD markers.
-    \item \textbf{Signal shape} (3): standard deviation, skewness and kurtosis.
+    \item keep the 8 electrodes of the chosen layout;
+    \item reduce the sampling rate from 500 to 125 samples per second, to match the NeuroPawn (\texttt{scipy.signal.decimate} filters first, so nothing gets distorted);
+    \item filter out everything below 0.5~Hz and above 45~Hz. The slow part is drift; the fast part is mostly noise.
+\end{itemize}
+Each recording is saved as one continuous signal.
+
+\textbf{2. Features} (\texttt{feature\_extraction.py}). Each recording is cut into 4-second pieces (``windows''). Each window starts 2 seconds after the previous one, so neighbouring windows overlap by half. From each window I compute 11 numbers (``features'') per electrode, 88 in total:
+\begin{itemize}
+    \item \textbf{Band powers} (5): how strong the signal is in each standard brain-wave range: Delta (0.5--4~Hz), Theta (4--8~Hz), Alpha (8--13~Hz), Beta (13--30~Hz) and Gamma (30--45~Hz). I measure these with Welch's method and take the logarithm.
+    \item \textbf{Band ratios} (3): Alpha/Beta, Theta/Beta and Theta/Alpha. Earlier studies have linked these to attention and ADHD.
+    \item \textbf{Signal shape} (3): how much the signal varies (standard deviation), how lopsided it is (skewness), and how spiky it is (kurtosis).
 \end{itemize}
 
-\textbf{Training and evaluation} (\texttt{model\_training.py}). Two scenarios:
+\textbf{3. Training and testing} (\texttt{model\_training.py}). I test two situations:
 \begin{itemize}
-    \item \textbf{Subject-dependent (calibrated user)}: train on rounds 1--3 (the person's own, optionally together with other people's), test on the person's round 4.
-    \item \textbf{Cross-subject (new user)}: train on 19 people, test on the one left out, repeated for all 20.
+    \item \textbf{Calibrated user}: the model has seen some of this person's data. It trains on rounds 1--3 and is tested on the same person's round~4. The training data can also include other people's rounds 1--3.
+    \item \textbf{New user}: the model has never seen this person. It trains on 19 people and is tested on the 20th, repeated so that every person is tested once.
 \end{itemize}
-Three ideas from Phase~2 are built in: each person's features are normalized against their own average, the model is chosen without looking at the test data, and the predictions are averaged over the last 5 seconds.
+Three ideas from Phase~2 are built in. Each person's features are compared to that person's own average. The model is chosen without looking at the test data. And each prediction is averaged with the predictions from the previous few seconds.
 
-\textbf{Metrics.} For each test subject I compute accuracy, balanced accuracy (the average of the accuracy on each class) and macro F1, and report the mean and standard deviation over the 20 subjects. The baseline always guesses the more common class: 55.1\% for calibrated users and 52.4\% for new users.
+\textbf{4. Measuring results.} For each test person I compute three scores:
+\begin{itemize}
+    \item \textbf{accuracy}: the share of windows labelled correctly;
+    \item \textbf{balanced accuracy}: the accuracy on focused windows and on unfocused windows, averaged, so that neither state counts more;
+    \item \textbf{macro F1}: another score that weighs both states equally.
+\end{itemize}
+I report the average and spread across the 20 people. As a reference point (the ``baseline''), a model that always guesses the more common state scores 55.1\% for calibrated users and 52.4\% for new users.
 
 \section{Phase 1: The Original Pipeline}
 
-The first version used the electrode layout Fz, F3, F4, Cz, C4, P3, T6 and O1 (the ``first layout''), 1-second windows and 12 features per electrode. It tested four classifiers (KNN, Random Forest, Decision Tree, LightGBM) with five feature-selection methods (none, ANOVA, feature importance, linear correlation, PCA). The best combinations reached \textbf{66.9\%} for calibrated users (LightGBM, all features) and \textbf{58.0\%} for new users (Random Forest with correlation-based selection).
+The first version used the electrodes Fz, F3, F4, Cz, C4, P3, T6 and O1 (the ``first layout''), 1-second windows and 12 features per electrode. It tried four types of model (KNN, Random Forest, Decision Tree and LightGBM) and five ways of choosing which features to use (all of them, ANOVA, feature importance, correlation with the label, and PCA). The best combinations reached \textbf{66.9\%} for calibrated users (LightGBM with all features) and \textbf{58.0\%} for new users (Random Forest with correlation-based selection).
 
 Looking back, this version had several problems:
 \begin{itemize}
-    \item \textbf{The best configuration was picked by its test score.} Trying 20 combinations and reporting the best one inflates the result, like taking an exam 20 times and reporting your best grade.
-    \item \textbf{No normalization between people.} EEG amplitude differs a lot from person to person, which mostly hurts new users.
-    \item \textbf{1-second windows are noisy.} One second is too short to measure slow rhythms like delta and theta reliably.
+    \item \textbf{The winner was picked using the test results.} I tried 20 combinations and reported the best test score. That inflates the result, like taking an exam 20 times and reporting your best grade.
+    \item \textbf{People were not compared to themselves.} EEG signal strength differs a lot between people, which mostly hurts accuracy on new users.
+    \item \textbf{1-second windows are too short.} One second is not enough to measure slow brain waves like delta and theta reliably.
     \item \textbf{Overclaims.} The report said overlapping windows ``doubled'' the usable data. Overlapping windows share half their samples, so they add no new information.
-    \item \textbf{The electrode layout was never questioned.} Since the NeuroPawn's electrodes can be moved, where they go is a design choice that should be tested (Phase~3).
+    \item \textbf{The electrode layout was never questioned.} The NeuroPawn's electrodes can be moved, so where they go is a choice that should be tested (Phase~3).
 \end{itemize}
 
 \section{Phase 2: Fixing the Method}
 
-The second phase rebuilt the method, still with the first layout. Each change was tested with cross-validation on training data only:
+In the second phase I rebuilt the method, still with the first layout. I checked every change using cross-validation: I held out part of the training data, trained on the rest, and scored the held-out part. The test data was never used for these decisions.
 \begin{itemize}
-    \item \textbf{Per-subject normalization.} Each person's features are z-scored with that person's own mean and standard deviation. For a new user this needs a short recording but no labels. On its own, this raised new-user accuracy from 57.4\% to 61.8\%.
-    \item \textbf{Longer windows.} 1~s, 2~s and 4~s windows were compared; 4~s was clearly best in both scenarios (Table~\ref{tab:windows}).
-    \item \textbf{Honest model selection.} The model, the feature-selection method and the settings are now chosen by cross-validation inside the training data. Calibrated users: hold out one of rounds 1--3 at a time. New users: a nested split, so the person being tested is never used for choosing. I compared 55 configurations: 5 feature-selection methods $\times$ 11 classifier settings (LDA, logistic regression, KNN, random forest, LightGBM, and three ensembles that average their predictions).
-    \item \textbf{Smoothing.} A person's state lasts many seconds, while a single 4~s window is noisy. The predicted probability of ``focused'' is averaged over the last 5 seconds of the same trial. It only uses the past, so it would work live.
-    \item \textbf{Combining models.} Averaging a linear model with tree models helped new users by 1.4 points, because they make somewhat different mistakes.
+    \item \textbf{Comparing each person to themselves.} I rescale each person's features so that 0 is that person's average and 1 is their typical variation (a ``z-score''). A new user only needs to wear the helmet for a while first; no labels are needed. On its own, this raised new-user accuracy from 57.4\% to 61.8\%.
+    \item \textbf{Longer windows.} I compared 1, 2 and 4-second windows. 4 seconds was clearly best for both calibrated and new users (Table~\ref{tab:windows}).
+    \item \textbf{Choosing the model fairly.} The model, the feature selection and the settings are now picked by cross-validation on training data only. For calibrated users, each of rounds 1--3 is held out in turn. For new users, the choice is made using only the 19 training people, never the person being tested. I compared 55 combinations: 5 feature-selection methods $\times$ 11 model settings (LDA, logistic regression, KNN, random forest, LightGBM, and three ``ensembles'' that average the predictions of several models).
+    \item \textbf{Averaging over time.} A person's state lasts many seconds, but one 4-second window is noisy. So each prediction is averaged with the predictions from the last 5 seconds of the same recording. It only uses the past, so it would also work live.
+    \item \textbf{Combining models.} Averaging a simple linear model with tree-based models helped new users by 1.4 points, because the two kinds of model make somewhat different mistakes.
     \item \textbf{What did not help:} feature selection, relative band power, Hjorth parameters, alpha asymmetry and covariance features.
 \end{itemize}
 
 \begin{table}[H]
 \centering
-\caption{Window length comparison with the first layout: cross-validated accuracy on rounds 1--3 (the test round was not used). ``Smoothed'' averages predictions over 5~s.}
+\caption{Window length comparison with the first layout, using cross-validation on rounds 1--3 (the test round was not used). ``Averaged'' means each prediction is averaged over the last 5~s.}
 \label{tab:windows}
 \begin{tabular}{lcccc}
 \toprule
  & \multicolumn{2}{c}{Calibrated user} & \multicolumn{2}{c}{New user} \\
-Window & Raw & Smoothed & Raw & Smoothed \\
+Window & Single & Averaged & Single & Averaged \\
 \midrule
 1 s & 61.8\% & 66.8\% & 60.8\% & 70.0\% \\
 2 s & 63.8\% & 67.9\% & 63.1\% & 70.6\% \\
@@ -118,19 +142,25 @@ With these changes, accuracy with the first layout rose to \textbf{77.2\%} for c
 
 \section{Phase 3: Adjusting the Electrode Locations}
 
-Because the NeuroPawn's electrodes can be moved, I tested where they should go. A good layout has to do two things: score well on this data, and actually measure attention, not something else that happens to differ between the tasks.
+Because the NeuroPawn's electrodes can be moved, I tested where they should go. A good layout has to do two things: score well, and actually measure attention rather than something else that happens to differ between the tasks.
 
 \subsection{What attention research says}
 
-The best-established EEG markers of focused attention are \emph{frontal midline theta} (Fz, FCz), which rises with concentration; \emph{posterior alpha} (Pz, P3/P4, O1/O2), which drops when engaged and rises when relaxed; and the \emph{fronto-parietal attention network}, with parietal sites such as P3/P4. Electrodes at the forehead (FP1/FP2), beside the eyes (F7/F8) and on the sides of the head (T3--T6, TP7/TP8) are not attention sites. They are where eye movements, jaw and scalp muscles, and sound processing show up most strongly.
+Three EEG signs of attention are well established:
+\begin{itemize}
+    \item \emph{Frontal midline theta} (at Fz and FCz) rises when someone concentrates.
+    \item \emph{Posterior alpha} (at Pz, P3/P4 and O1/O2, at the back of the head) drops when someone is engaged and rises when they relax.
+    \item The \emph{fronto-parietal attention network} connects the front and the top-back of the brain, including P3 and P4.
+\end{itemize}
+Electrodes on the forehead (FP1/FP2), beside the eyes (F7/F8) and on the sides of the head (T3--T6, TP7/TP8) are not attention sites. Those are where eye movements, jaw and scalp muscles, and hearing show up most strongly.
 
 \subsection{Layouts compared}
 
-\texttt{channel\_selection.py} compares layouts on all 29 recorded EEG electrodes. It includes a ``greedy'' search that builds a layout one electrode at a time, each time adding the electrode that helps most in cross-validation on rounds 1--3. Each layout is then tested on round~4, which none of these choices used. The two eye-movement channels are tested on their own, and every comparison is repeated after removing the eye-movement signal from all electrodes.
+\texttt{channel\_selection.py} compares layouts using all 29 recorded electrodes. A ``greedy'' search builds a layout one electrode at a time: at each step it adds the electrode that improves the cross-validation score most (on rounds 1--3). Each layout is then tested on round~4, which none of these choices used. I also tested the two eye-movement channels on their own, and repeated every comparison after removing the eye-movement signal from all electrodes.
 
 \begin{table}[H]
 \centering
-\caption{Electrode layouts: cross-validated accuracy on rounds 1--3 (used for choosing) and round-4 test accuracy on the original signal and with the eye-movement signal removed (smoothed accuracy, mean over 20 subjects). These comparisons use simpler fixed models than the final pipeline.}
+\caption{Electrode layouts. ``CV'' is the cross-validation score on rounds 1--3, which was used for choosing. ``Round 4'' is the test score, on the original signal and with the eye-movement signal removed. All scores use 5~s averaging and are the mean over 20 people. These comparisons use simpler fixed models than the final pipeline.}
 \label{tab:channels}
 \scriptsize
 \setlength{\tabcolsep}{3.5pt}
@@ -152,92 +182,91 @@ Eye channels only (HEOL, HEOR) & 67.5\% & 65.5\% & 66.0\% & 63.3\% & -- & -- \\
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{results/figures/channel_selection.png}
-    \caption{Left: cross-validated accuracy as the greedy search adds electrodes. Right: the same score for 300 random 8-electrode layouts. The attention layout with C3/C4 ranks at the 19th percentile and the final layout at the 61st. The greedy set was chosen on this score, so its position is optimistic.}
+    \caption{Left: cross-validation score as the greedy search adds electrodes. Right: the same score for 300 random 8-electrode layouts. The attention layout with C3/C4 beats 19\% of the random layouts and the final layout beats 61\%. The greedy set was chosen using this same score, so its position looks better than it really is.}
     \label{fig:channels}
 \end{figure}
 
 \subsection{What the comparison shows}
 
 \begin{itemize}
-    \item \textbf{Eye movements carry part of the signal.} The two eye-movement channels alone reach 63--66\%, well above the baselines: people moved their eyes differently during the attentive task.
-    \item \textbf{The highest-scoring layouts lean on eye, muscle and sound sites.} The greedy search picks T6, FP2, T3, TP8 and F7, which are exactly the sites research warns about, plus three good attention sites (Cz, P3, Pz). After the eye signal is removed, its lead over the attention layout roughly halves, to about 5 points, and is no longer statistically reliable (Wilcoxon $p \approx 0.11$). The first layout also contains a temporal site (T6).
-    \item \textbf{Why these sites help here.} The attentive task is a \emph{lecture with slides and speech}; the relaxed task is a \emph{scenery video with music}. Reading slides moves the eyes, and speech versus music is processed under the temporal electrodes. Those sites can partly tell \emph{which video} is playing rather than \emph{how focused} the person is, so their extra accuracy would not carry over to real use.
-    \item \textbf{Moving C3/C4 to P3/P4 helps.} C3 and C4 sit over motor cortex, the least relevant area for attention. Moving them to P3 and P4, over the parietal attention network, improved cross-validated accuracy in both scenarios (by 1.6 and 4.5 points). It also scored higher on round~4, and it did not depend on eye movements: its results barely change when the eye signal is removed.
+    \item \textbf{Eye movements carry part of the signal.} The two eye-movement channels alone score 63--66\%, well above the baselines. People moved their eyes differently during the attentive task.
+    \item \textbf{The highest-scoring layouts rely on eye, muscle and hearing sites.} The greedy search picks T6, FP2, T3, TP8 and F7, exactly the sites research warns about, plus three good attention sites (Cz, P3, Pz). Once the eye signal is removed, its lead over the attention layout roughly halves, to about 5 points, and could be due to chance ($p \approx 0.11$ in a Wilcoxon test). The first layout also contains a side-of-head site (T6).
+    \item \textbf{Why these sites help here.} The attentive task is a \emph{lecture with slides and speech}. The relaxed task is a \emph{scenery video with music}. Reading slides moves the eyes, and the sides of the head pick up the difference between speech and music. So these sites partly detect \emph{which video} is playing, not \emph{how focused} the person is. Their extra accuracy would not carry over to real use.
+    \item \textbf{Moving C3/C4 to P3/P4 helps.} C3 and C4 sit over the area that controls movement, which has little to do with attention. Moving them to P3 and P4, part of the attention network, improved the cross-validation score for both calibrated and new users (by 1.6 and 4.5 points). It also scored higher on round~4. And it did not depend on eye movements: its results barely change when the eye signal is removed.
 \end{itemize}
 
-\textbf{Choice.} I restricted the candidates to research-backed attention sites (no forehead, eye-adjacent or temporal electrodes) and picked between them by cross-validation on rounds 1--3. The winner is the \textbf{final layout: F3, Fz, F4, P3, P4, Pz, O1, O2}, which covers frontal, parietal and occipital attention sites. It is used for all results from here on.
+\textbf{Choice.} I only considered research-backed attention sites (no forehead, eye-adjacent or side-of-head electrodes) and picked between them using cross-validation on rounds 1--3. The winner is the \textbf{final layout: F3, Fz, F4, P3, P4, Pz, O1, O2}, which covers attention sites at the front, top-back and back of the head. All results from here on use it.
 
 \subsection{The dry-electrode trade-off}
 
-The NeuroPawn uses dry electrodes, which affects where they can work well:
+The NeuroPawn uses dry electrodes, which affects where they work well:
 \begin{itemize}
-    \item \textbf{Hair is the main obstacle.} Without gel, dry electrodes make poor contact through hair, so hairless sites (the forehead and behind the ears) give much cleaner recordings. This is why many consumer headsets place their electrodes there.
+    \item \textbf{Hair is the main obstacle.} Without gel, dry electrodes make poor contact through hair. Sites without hair (the forehead and behind the ears) give much cleaner recordings, which is why many consumer headsets put their electrodes there.
     \item \textbf{The easy sites are the misleading ones.} The forehead and temples are exactly where eye and muscle activity dominate. The attention sites in the final layout are under hair, where dry contact is hardest.
-    \item \textbf{Contact quality comes first.} A well-seated electrode is worth more than a perfect position. I would check each channel's signal quality (or impedance, if the software reports it) before every recording, and use comb or spring-pin tips at the back of the head if available.
-    \item \textbf{Expect lower accuracy.} The MEMA recordings used wet, research-grade electrodes, so the results here are an upper estimate for a dry helmet. Per-subject normalization and smoothing should matter even more on noisier data.
+    \item \textbf{Good contact comes first.} A well-seated electrode is worth more than a perfect position. I would check each channel's signal quality (or impedance, if the software shows it) before every recording, and use comb or spring-pin tips at the back of the head if available.
+    \item \textbf{Expect lower accuracy.} The MEMA recordings used wet, research-grade electrodes, so these results are a best case for a dry helmet. Comparing each person to themselves and averaging over time should matter even more on noisier data.
 \end{itemize}
 
 \section{Phase 4: Final Results}
 
-With the final layout (F3, Fz, F4, P3, P4, Pz, O1, O2), I reran the whole pipeline: window comparison (4~s was again best), model selection and testing. Table~\ref{tab:results} shows the final results.
+With the final layout (F3, Fz, F4, P3, P4, Pz, O1, O2), I reran the whole pipeline: the window comparison (4~s was again best), the model choice and the testing. Table~\ref{tab:results} shows the final results.
 
 \begin{table}[H]
 \centering
-\caption{Final test results with the final layout, mean $\pm$ standard deviation over 20 subjects. ``Raw'' scores single 4~s windows; ``smoothed'' averages the last 5~s.}
+\caption{Final test results with the final layout: average $\pm$ standard deviation over 20 people. ``Single window'' scores each 4~s window on its own; ``averaged'' averages each prediction over the last 5~s.}
 \label{tab:results}
 \begin{tabular}{llccc}
 \toprule
-Scenario & Output & Accuracy & Balanced acc. & Macro F1 \\
+User & Output & Accuracy & Balanced acc. & Macro F1 \\
 \midrule
-Calibrated user & Baseline & 55.1\% & 50.0\% & -- \\
- & Raw window & 70.6 $\pm$ 9.7\% & 71.0 $\pm$ 9.5\% & 0.701 \\
- & Smoothed & \textbf{75.1 $\pm$ 10.6\%} & \textbf{75.6 $\pm$ 10.2\%} & \textbf{0.744} \\
+Calibrated & Baseline & 55.1\% & 50.0\% & -- \\
+ & Single window & 70.6 $\pm$ 9.7\% & 71.0 $\pm$ 9.5\% & 0.701 \\
+ & Averaged & \textbf{75.1 $\pm$ 10.6\%} & \textbf{75.6 $\pm$ 10.2\%} & \textbf{0.744} \\
 \midrule
-New user & Baseline & 52.4\% & 50.0\% & -- \\
- & Raw window & 68.5 $\pm$ 9.6\% & 68.5 $\pm$ 9.7\% & 0.685 \\
- & Smoothed & \textbf{73.0 $\pm$ 11.3\%} & \textbf{73.0 $\pm$ 11.4\%} & \textbf{0.729} \\
+New & Baseline & 52.4\% & 50.0\% & -- \\
+ & Single window & 68.5 $\pm$ 9.6\% & 68.5 $\pm$ 9.7\% & 0.685 \\
+ & Averaged & \textbf{73.0 $\pm$ 11.3\%} & \textbf{73.0 $\pm$ 11.4\%} & \textbf{0.729} \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 The models chosen by cross-validation were:
 \begin{itemize}
-    \item \textbf{Calibrated user}: LightGBM (500 trees) trained on rounds 1--3 of all 20 people, each normalized against their own average. It never sees round~4. It was narrowly ahead of models trained on each person's data alone (71.7\% vs.\ 71.5\% in cross-validation).
-    \item \textbf{New user}: an ensemble in all 20 folds (all four models in 11 folds, LDA + LightGBM in 9). In cross-validation, the best ensemble scored 69.7\% against 69.3\% for the best single model.
+    \item \textbf{Calibrated users}: LightGBM (500 trees), trained on rounds 1--3 of all 20 people, each compared to their own average. It never sees round~4. It was only just ahead of models trained on each person's data alone (71.7\% vs.\ 71.5\% in cross-validation).
+    \item \textbf{New users}: an ensemble was chosen every time, all four models in 11 cases and LDA + LightGBM in 9. In cross-validation, the best ensemble scored 69.7\% and the best single model 69.3\%.
 \end{itemize}
 
-Compared with Phase~1, the final numbers are 8.2 points higher for calibrated users and 15.0 points higher for new users, and they were reached without looking at the test data. They are slightly below the first layout's Phase~2 results (77.2\% and 73.7\%), whose extra accuracy came partly from the temporal electrode T6 (Phase~3).
+Compared with Phase~1, the final numbers are 8.2 points higher for calibrated users and 15.0 points higher for new users, and they were reached without looking at the test data. They are slightly below the first layout's Phase~2 results (77.2\% and 73.7\%). Part of that layout's extra accuracy came from the side-of-head electrode T6 (Phase~3).
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{results/figures/per_subject.png}
-    \caption{Test accuracy per subject, final layout. Black marks show the majority-class baseline.}
+    \caption{Test accuracy for each person, final layout. Black marks show the baseline.}
     \label{fig:subjects}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.8\textwidth]{results/figures/confusion_matrix.png}
-    \caption{Confusion matrices summed over all 20 subjects (rows normalized), for single windows and after smoothing. Errors are roughly symmetric, and smoothing reduces both kinds.}
+    \caption{How often each state was labelled correctly or mistaken for the other, added up over all 20 people, for single windows and after averaging. Both kinds of mistake are about equally common, and averaging reduces both.}
     \label{fig:confusion}
 \end{figure}
 
 \section{Phase 5: Why Some People Are Harder to Read}
 
-Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 95\% for calibrated users and from 53\% to 91\% for new users. Every person is above the baseline in both scenarios, but some only barely. \texttt{subject\_diagnostics.py} looks for the reasons (Figure~\ref{fig:diagnostics}). With only 20 people, these patterns are hints, not proof.
-
+Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 95\% for calibrated users and from 53\% to 91\% for new users. Everyone is above the baseline in both cases, but some only barely. \texttt{subject\_diagnostics.py} looks for the reasons (Figure~\ref{fig:diagnostics}). With only 20 people, these patterns are hints, not proof. The numbers in brackets are correlations from 0 (no relationship) to 1 (perfect relationship).
 \begin{itemize}
-    \item \textbf{The common pattern.} For 80--95\% of people, the attentive task shows more theta activity at the parietal and occipital electrodes (P3, P4, O1, O2) and higher theta/alpha and theta/beta ratios at P3 and P4.
-    \item \textbf{Some people's states just look alike.} How different focused and unfocused windows look for a person (``signal strength'') closely tracks their accuracy (correlation 0.81 for calibrated users, 0.70 for new users). Subjects 1, 8, 16 and 19 have the weakest signal.
-    \item \textbf{Unusual people.} How closely a person's pattern matches everyone else's predicts new-user accuracy (correlation 0.71). Subjects 3, 10 and 11 reach 70--95\% as calibrated users but only 59--66\% as new users: their pattern differs from the crowd.
-    \item \textbf{Patterns that change during the session.} Whether a person's pattern in round~4 matches rounds 1--3 predicts calibrated-user accuracy (correlation 0.58). For subjects 9 and 16 the pattern even reverses, and both stay in the 60s. Subject~15 only becomes readable halfway through the session: about 45--57\% when round 1 or 2 is held out, about 90\% for rounds 3--4.
-    \item \textbf{Noise was not the explanation.} Noise bursts, muscle activity and slow frontal activity were not clearly related to accuracy.
+    \item \textbf{The common pattern.} For 80--95\% of people, the attentive task shows more theta activity at the top-back and back of the head (P3, P4, O1, O2), and higher theta/alpha and theta/beta ratios at P3 and P4.
+    \item \textbf{For some people, the two states just look alike.} How different a person's focused and unfocused windows look (``signal strength'') closely tracks their accuracy (0.81 for calibrated users, 0.70 for new users). People 1, 8, 16 and 19 have the weakest signal.
+    \item \textbf{Unusual people.} How closely a person's pattern matches everyone else's predicts new-user accuracy (0.71). People 3, 10 and 11 reach 70--95\% as calibrated users but only 59--66\% as new users, because their pattern differs from the crowd's.
+    \item \textbf{Patterns that change during the session.} Whether a person's pattern in round~4 matches rounds 1--3 predicts calibrated-user accuracy (0.58). For people 9 and 16 the pattern even reverses, and both stay in the 60s. Person~15 only becomes readable halfway through: about 45--57\% when round 1 or 2 is held out, about 90\% for rounds 3--4.
+    \item \textbf{Noise was not the explanation.} Bursts of noise, muscle activity and slow activity at the front of the head were not clearly related to accuracy.
 \end{itemize}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{results/figures/subject_diagnostics.png}
-    \caption{Left: signal strength vs.\ calibrated-user accuracy. Middle: how typical a person's pattern is vs.\ new-user accuracy. Right: accuracy for each person when each round is held out in turn (per-person LDA).}
+    \caption{Left: signal strength vs.\ calibrated-user accuracy. Middle: how typical a person's pattern is vs.\ new-user accuracy. Right: each person's accuracy when each round is held out in turn (one LDA model per person).}
     \label{fig:diagnostics}
 \end{figure}
 
@@ -245,30 +274,34 @@ Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 9
 
 \begin{enumerate}
     \item \textbf{Final result:} with the final layout (F3, Fz, F4, P3, P4, Pz, O1, O2), 75.1\% for a calibrated user and 73.0\% for a new user, against baselines of 55.1\% and 52.4\%.
-    \item \textbf{What helped most:} normalizing each person's features against their own average, 4-second windows, and averaging predictions over a few seconds. The choice of classifier mattered little.
-    \item \textbf{Electrode placement matters, but accuracy alone is a bad guide.} The highest-scoring layouts used sites that pick up eye movements, muscles and sound. Choosing among research-backed attention sites, P3/P4 instead of C3/C4 gave a clear gain.
-    \item \textbf{Honest evaluation matters:} choosing models and layouts without looking at the test data gives lower but trustworthy numbers.
+    \item \textbf{What helped most:} comparing each person to their own average, 4-second windows, and averaging predictions over a few seconds. Which type of model I used mattered little.
+    \item \textbf{Electrode placement matters, but the highest score is a bad guide.} The highest-scoring layouts used sites that pick up eye movements, muscles and sound. Choosing among research-backed attention sites, P3/P4 instead of C3/C4 gave a clear gain.
+    \item \textbf{Fair testing matters:} choosing models and layouts without looking at the test data gives lower numbers, but numbers you can trust.
     \item \textbf{Eye movements and task design:} part of what separates the states in this dataset is eye movement and the content of the videos, not attention itself.
     \item \textbf{People differ a lot:} accuracy ranges from about chance to over 90\%, mainly depending on how distinct and how stable a person's pattern is.
-    \item \textbf{Skepticism of literature benchmarks:} some studies report 91.7\% (Aci et al., 2019) or 99.6\% (Wang \& Kim) on similar tasks. Such numbers often come from splitting overlapping windows of the same recording into training and test sets, which this project avoids by always holding out whole rounds or people.
+    \item \textbf{Be careful with published numbers:} some studies report 91.7\% (Aci et al., 2019) or 99.6\% (Wang \& Kim) on similar tasks. Numbers like these often come from putting overlapping windows of the same recording in both the training and the test data. This project avoids that by always holding out whole rounds or whole people.
 \end{enumerate}
 
 \section{Limitations and Future Work}
 
 \begin{itemize}
-    \item \textbf{Task confounds.} The attentive and relaxed tasks differ in what is on screen and what is heard, not only in attention. A cleaner test would use the same video with different instructions.
-    \item \textbf{Long blocks favour smoothing.} Each trial is one to five minutes of one state. In real use attention changes faster, so smoothing will help less and changes will be noticed a few seconds late.
-    \item \textbf{Calibration recording.} Normalization for a new user needs a short recording of that person; here it used all of their data.
-    \item \textbf{Shared design choices.} The window length and the electrode layout were chosen by cross-validation on rounds 1--3 of all subjects. Round~4 was never used, so the calibrated-user results are clean, but for new users the held-out person's rounds 1--3 contributed to these two choices.
-    \item \textbf{Offline processing.} The filter used here looks at future samples; a live system needs a filter that only uses the past.
-    \item \textbf{Research-grade data.} The recordings used wet, research-grade electrodes. The NeuroPawn's dry electrodes will be noisier, especially through hair and when the helmet moves, so these results are an upper estimate.
+    \item \textbf{The tasks differ in more than attention.} The attentive and relaxed tasks differ in what is on screen and what is heard. A cleaner test would use the same video with different instructions.
+    \item \textbf{Long recordings flatter averaging.} Each recording is one to five minutes of a single state. In real life attention changes faster, so averaging will help less, and changes will be noticed a few seconds late.
+    \item \textbf{Setup recording.} Comparing a new user to their own average needs a recording of that person first. Here it used all of their data; in practice it would be a short session.
+    \item \textbf{Shared design choices.} The window length and the electrode layout were chosen using rounds 1--3 of all people. Round~4 was never used, so the calibrated-user results are fair. But for new users, the tested person's rounds 1--3 did play a small part in these two choices.
+    \item \textbf{Offline processing.} The filter used here looks at future samples. A live system would need a filter that only uses the past.
+    \item \textbf{Research-grade data.} The recordings used wet, research-grade electrodes. The NeuroPawn's dry electrodes will be noisier, especially through hair and when the helmet moves, so these results are a best case.
 \end{itemize}
 
-Future work: record with the NeuroPawn helmet in the final layout, using tasks that differ only in attention (for example, the same video watched with ``focus'' versus ``zone out'' instructions) and checking dry-electrode contact quality. Then add a short labelled calibration step for new users, and try deep learning models such as EEGNet.
+Future work: record with the NeuroPawn helmet in the final layout, using tasks that differ only in attention (for example, the same video watched with ``focus'' versus ``zone out'' instructions), and check that the dry electrodes make good contact. Then add a short labelled setup step for new users, and try deep learning models such as EEGNet.
 
 \section{Conclusion}
 
-This project built an end-to-end pipeline from 90~GB of raw EEG text files to trained classifiers, simulating a budget 8-electrode, 125~Hz dry-electrode helmet. In its final form, with electrodes at F3, Fz, F4, P3, P4, Pz, O1 and O2, classical methods reach 75.1\% accuracy for a calibrated user and 73.0\% for a new user, against baselines of 55.1\% and 52.4\%. The most useful changes were simple statistical ones: comparing each person to themselves, using longer windows, and averaging over a few seconds. Electrode placement also mattered, but the layouts that scored highest leaned on eye, muscle and sound signals that come from the task design rather than attention. Choosing among research-backed attention sites gave a layout that is both accurate and robust to eye movements. For NeuraXtension, the next steps are to set up the helmet in this layout, make sure the dry electrodes have good contact through hair, record a short calibration session for each user, and measure accuracy on the helmet's own recordings.
+This project built a complete pipeline, from 90~GB of raw EEG text files to trained models, that imitates a low-cost helmet with 8 dry electrodes recording at 125~Hz. In its final form, with electrodes at F3, Fz, F4, P3, P4, Pz, O1 and O2, classical methods reach 75.1\% accuracy for a calibrated user and 73.0\% for a new user, against baselines of 55.1\% and 52.4\%.
+
+The most useful changes were simple ones: comparing each person to themselves, using longer windows, and averaging over a few seconds. Electrode placement also mattered. But the layouts that scored highest relied on eye, muscle and sound signals that come from the task design, not from attention. Choosing among research-backed attention sites gave a layout that is both accurate and not fooled by eye movements.
+
+For NeuraXtension, the next steps are to set up the helmet in this layout, make sure the dry electrodes make good contact through hair, record a short setup session for each user, and measure accuracy on the helmet's own recordings.
 
 \newpage
 \appendix
@@ -277,13 +310,13 @@ This project built an end-to-end pipeline from 90~GB of raw EEG text files to tr
 \begin{figure}[H]
     \centering
     \includegraphics[width=\textwidth]{results/figures/cv_model_comparison.png}
-    \caption{Cross-validated accuracy (training data only) of each model and feature-selection method, final layout. These scores were used to choose the models.}
+    \caption{Cross-validation score (training data only) for each model and feature-selection method, final layout. These scores were used to choose the models.}
 \end{figure}
 
 \begin{figure}[H]
     \centering
     \includegraphics[width=0.7\textwidth]{results/figures/smoothing_curve.png}
-    \caption{Test accuracy for different smoothing lengths, final layout. Accuracy keeps rising with longer averaging, but the 5~s setting was fixed in advance; picking it from this curve would be tuning on the test set.}
+    \caption{Test accuracy for different averaging lengths, final layout. Accuracy keeps rising with longer averaging, but the 5~s setting was fixed in advance. Picking it from this curve would mean tuning on the test data.}
 \end{figure}
 
 \newpage
@@ -291,11 +324,11 @@ This project built an end-to-end pipeline from 90~GB of raw EEG text files to tr
 
 \textbf{EEG Attention State Classifier: Brain-Computer Interface}
 \begin{itemize}
-    \item Built an end-to-end Python pipeline (NumPy, SciPy, scikit-learn, LightGBM) that turns 90~GB of raw 32-channel EEG into an 8-electrode, 125~Hz attention classifier matching a budget dry-electrode helmet.
-    \item Reached 75.1\% accuracy for calibrated users and 73.0\% for new users (baselines 55.1\% and 52.4\%), up from 66.9\% and 58.0\%, using per-subject normalization, tuned windows, model ensembles, causal smoothing and an adjusted electrode layout.
-    \item Selected models and electrode layouts without test-set leakage using grouped and nested cross-validation, comparing 55 pipeline configurations for each of 20 held-out subjects.
+    \item Built an end-to-end Python pipeline (NumPy, SciPy, scikit-learn, LightGBM) that turns 90~GB of raw 32-channel EEG into an 8-electrode, 125~Hz attention classifier for a low-cost dry-electrode helmet.
+    \item Reached 75.1\% accuracy for calibrated users and 73.0\% for new users (baselines 55.1\% and 52.4\%), up from 66.9\% and 58.0\%, using per-person normalization, longer windows, model ensembles, averaging over time and a better electrode layout.
+    \item Chose models and electrode layouts without using the test data, with grouped and nested cross-validation, comparing 55 pipeline configurations for each of 20 held-out people.
     \item Ran an electrode-placement study over 29 EEG channels and used the eye-movement channels to show that the highest-scoring layouts relied partly on eye activity and task design; chose a research-backed layout instead.
-    \item Parallelized the evaluation with joblib across 16 CPU threads, completing the full cross-subject model search in about 25 minutes.
+    \item Parallelized the evaluation with joblib across 16 CPU threads, running the full new-user model search in about 25 minutes.
 \end{itemize}
 
 \end{document}
