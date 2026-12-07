@@ -63,6 +63,31 @@ I label attentive recordings as \emph{focused} and the other two as \emph{unfocu
 
 The recordings have 32 channels: 29 EEG electrodes, one reference electrode (CPz) that the others are measured against, and two channels that track horizontal eye movement (called EOG). Because all 29 electrode positions were recorded, I can imitate any 8-electrode NeuroPawn layout by keeping just those 8 channels.
 
+\section{Background}
+\label{sec:background}
+
+This section briefly explains the ideas the rest of the report relies on. Some are standard data-science tools and get a one-line reminder; the others are specific to EEG or less common.
+
+\subsection{EEG and signals}
+\begin{description}
+    \item[EEG and electrode names.] An EEG electrode measures tiny voltages on the scalp (millionths of a volt) produced by large groups of brain cells firing together, relative to a reference electrode. The name gives the position. The letters give the region: Fp is the forehead, F the front, C the centre, T the side, P the top-back and O the back of the head. Odd numbers are on the left, even numbers on the right, and z on the midline. For example, P3 is at the top-back of the head on the left.
+    \item[Frequency and brain-wave bands.] Any signal can be described as a mix of waves of different speeds; the Fourier transform measures how strong each speed is. Speed is measured in hertz (Hz), or cycles per second. EEG is usually summarized by its power in five ranges: delta (0.5--4~Hz), theta (4--8~Hz), alpha (8--13~Hz), beta (13--30~Hz) and gamma (30--45~Hz). Roughly, theta at the front of the head rises with concentration, alpha at the back rises when relaxed and drops when engaged, and gamma is easily swamped by muscle noise.
+    \item[Sampling rate and downsampling.] A signal recorded $n$ times per second can only show waves up to $n/2$~Hz. Faster waves do not disappear: they show up as fake slower ones (``aliasing''). So to go from 500 to 125 samples per second, the signal is first low-pass filtered and only then is every 4th sample kept (``decimation'').
+    \item[Filters (review).] A low-pass filter keeps slow changes and a high-pass filter keeps fast ones; a band-pass filter does both, keeping a range. I use a Butterworth filter run forwards and backwards (\texttt{filtfilt}), which does not shift the signal in time but needs future samples, so it only works on stored data.
+    \item[Welch's method.] To measure band power in a window, Welch's method cuts the window into short overlapping pieces, computes the frequency content of each with a Fourier transform, and averages them. The average is much less noisy than a single Fourier transform. Longer windows give more pieces to average and finer frequency detail.
+    \item[Eye and muscle signals.] Eye movements create large voltages that are strongest near the eyes, and tense jaw or scalp muscles add fast noise that is strongest at the sides of the head. MEMA records horizontal eye movement on two extra channels (``EOG''), which lets me measure how much of the signal comes from the eyes.
+\end{description}
+
+\subsection{Machine learning and statistics}
+\begin{description}
+    \item[Log transform and shape (review).] Band power is strongly right-skewed, so I take its logarithm, which makes it close to normal. Skewness measures how lopsided a distribution is; kurtosis measures how heavy its tails are, which for EEG means how spiky the signal is.
+    \item[Standardizing per person.] \texttt{StandardScaler} rescales each feature to mean 0 and standard deviation 1 using the whole training set. Here I do the same separately for each person (a ``z-score''), so +1 means ``above this person's own usual level''. This removes the large differences in overall signal strength between heads, and it needs no labels.
+    \item[Grouped and nested cross-validation.] K-fold cross-validation (review) splits the training data into $k$ parts, trains on all but one, scores the held-out part, and averages. Choosing a model by its validation score is fine; choosing it by its test score is a form of data leakage. EEG needs two extra steps. \emph{Grouped}: neighbouring windows of one recording are almost identical, so a random split puts near-copies in both training and validation and inflates the score. Each fold therefore holds whole rounds or whole people. \emph{Nested}: when the model is chosen by cross-validation, that choice must not see the test person. An inner cross-validation over the 19 training people picks the model, and only then is it tested on the 20th.
+    \item[Models.] KNN, random forests, gradient boosting, logistic regression and voting ensembles (review) are used as in standard scikit-learn. LightGBM is a faster version of gradient boosting: trees are added one at a time, each fixing the mistakes of the trees before it. LDA (linear discriminant analysis) is like Gaussian naive Bayes, but it lets features be correlated: it models each class as a bell-shaped cloud of the same shape and draws a straight boundary between them. With 88 related features and little data per person that shape is hard to estimate, so ``shrinkage'' pulls it toward a simpler one. A soft-voting ensemble averages the predicted probabilities of its models.
+    \item[Scores for unequal classes (review).] Accuracy can mislead when one class is more common. Balanced accuracy averages the recall of the two classes, so always guessing one class scores 50\%. Macro F1 averages the F1 score of both classes equally. During training both classes are also weighted equally (\texttt{class\_weight='balanced'}), a standard fix for imbalanced data.
+    \item[Rank-based statistics.] The Wilcoxon signed-rank test is the paired version of the Mann-Whitney U test: it compares two layouts on the same 20 people using the ranks of the per-person differences, so it does not assume normality. Spearman's correlation is Pearson's $r$ computed on ranks, so one extreme person cannot dominate it, which matters with only 20 people.
+\end{description}
+
 \section{The Pipeline}
 
 The final pipeline has four steps, each in its own script.
@@ -70,16 +95,16 @@ The final pipeline has four steps, each in its own script.
 \textbf{1. Cleaning the signal} (\texttt{data\_processing.py}). For each recording:
 \begin{itemize}
     \item keep the 8 electrodes of the chosen layout;
-    \item reduce the sampling rate from 500 to 125 samples per second, to match the NeuroPawn (\texttt{scipy.signal.decimate} filters first, so nothing gets distorted);
-    \item filter out everything below 0.5~Hz and above 45~Hz. The slow part is drift; the fast part is mostly noise.
+    \item reduce the sampling rate from 500 to 125 samples per second to match the NeuroPawn (decimation);
+    \item band-pass filter between 0.5 and 45~Hz (4th-order Butterworth). Below 0.5~Hz is slow drift; above 45~Hz is mostly noise.
 \end{itemize}
 Each recording is saved as one continuous signal.
 
 \textbf{2. Features} (\texttt{feature\_extraction.py}). Each recording is cut into 4-second pieces (``windows''). Each window starts 2 seconds after the previous one, so neighbouring windows overlap by half. From each window I compute 11 numbers (``features'') per electrode, 88 in total:
 \begin{itemize}
-    \item \textbf{Band powers} (5): how strong the signal is in each standard brain-wave range: Delta (0.5--4~Hz), Theta (4--8~Hz), Alpha (8--13~Hz), Beta (13--30~Hz) and Gamma (30--45~Hz). I measure these with Welch's method and take the logarithm.
+    \item \textbf{Band powers} (5): the power in each of the five brain-wave bands, measured with Welch's method, then log-transformed.
     \item \textbf{Band ratios} (3): Alpha/Beta, Theta/Beta and Theta/Alpha. Earlier studies have linked these to attention and ADHD.
-    \item \textbf{Signal shape} (3): how much the signal varies (standard deviation), how lopsided it is (skewness), and how spiky it is (kurtosis).
+    \item \textbf{Signal shape} (3): standard deviation, skewness and kurtosis.
 \end{itemize}
 
 \textbf{3. Training and testing} (\texttt{model\_training.py}). I test two situations:
@@ -89,13 +114,7 @@ Each recording is saved as one continuous signal.
 \end{itemize}
 Three ideas from Phase~2 are built in. Each person's features are compared to that person's own average. The model is chosen without looking at the test data. And each prediction is averaged with the predictions from the previous few seconds.
 
-\textbf{4. Measuring results.} For each test person I compute three scores:
-\begin{itemize}
-    \item \textbf{accuracy}: the share of windows labelled correctly;
-    \item \textbf{balanced accuracy}: the accuracy on focused windows and on unfocused windows, averaged, so that neither state counts more;
-    \item \textbf{macro F1}: another score that weighs both states equally.
-\end{itemize}
-I report the average and spread across the 20 people. As a reference point (the ``baseline''), a model that always guesses the more common state scores 55.1\% for calibrated users and 52.4\% for new users.
+\textbf{4. Measuring results.} For each test person I compute accuracy, balanced accuracy and macro F1, and report the average and spread across the 20 people. As a reference point (the ``baseline''), a model that always guesses the more common state scores 55.1\% for calibrated users and 52.4\% for new users.
 
 \section{Phase 1: The Original Pipeline}
 
@@ -106,20 +125,19 @@ Looking back, this version had several problems:
     \item \textbf{The winner was picked using the test results.} I tried 20 combinations and reported the best test score. That inflates the result, like taking an exam 20 times and reporting your best grade.
     \item \textbf{People were not compared to themselves.} EEG signal strength differs a lot between people, which mostly hurts accuracy on new users.
     \item \textbf{1-second windows are too short.} One second is not enough to measure slow brain waves like delta and theta reliably.
-    \item \textbf{Overclaims.} The report said overlapping windows ``doubled'' the usable data. Overlapping windows share half their samples, so they add no new information.
     \item \textbf{The electrode layout was never questioned.} The NeuroPawn's electrodes can be moved, so where they go is a choice that should be tested (Phase~3).
 \end{itemize}
 
 \section{Phase 2: Fixing the Method}
 
-In the second phase I rebuilt the method, still with the first layout. I checked every change using cross-validation: I held out part of the training data, trained on the rest, and scored the held-out part. The test data was never used for these decisions.
+In the second phase I rebuilt the method, still with the first layout. Every change was checked with cross-validation on the training data; the test data was never used for these decisions.
 \begin{itemize}
-    \item \textbf{Comparing each person to themselves.} I rescale each person's features so that 0 is that person's average and 1 is their typical variation (a ``z-score''). A new user only needs to wear the helmet for a while first; no labels are needed. On its own, this raised new-user accuracy from 57.4\% to 61.8\%.
+    \item \textbf{Comparing each person to themselves.} Each person's features are standardized with that person's own average and spread. A new user only needs to wear the helmet for a while first; no labels are needed. On its own, this raised new-user accuracy from 57.4\% to 61.8\%.
     \item \textbf{Longer windows.} I compared 1, 2 and 4-second windows. 4 seconds was clearly best for both calibrated and new users (Table~\ref{tab:windows}).
-    \item \textbf{Choosing the model fairly.} The model, the feature selection and the settings are now picked by cross-validation on training data only. For calibrated users, each of rounds 1--3 is held out in turn. For new users, the choice is made using only the 19 training people, never the person being tested. I compared 55 combinations: 5 feature-selection methods $\times$ 11 model settings (LDA, logistic regression, KNN, random forest, LightGBM, and three ``ensembles'' that average the predictions of several models).
+    \item \textbf{Choosing the model fairly.} The model, the feature selection and the settings are now picked by grouped cross-validation on training data only. For calibrated users, each of rounds 1--3 is held out in turn. For new users, nested cross-validation makes the choice using only the 19 training people. I compared 55 combinations: 5 feature-selection methods $\times$ 11 model settings (LDA, logistic regression, KNN, random forest, LightGBM, and three ``ensembles'' that average the predictions of several models).
     \item \textbf{Averaging over time.} A person's state lasts many seconds, but one 4-second window is noisy. So each prediction is averaged with the predictions from the last 5 seconds of the same recording. It only uses the past, so it would also work live.
     \item \textbf{Combining models.} Averaging a simple linear model with tree-based models helped new users by 1.4 points, because the two kinds of model make somewhat different mistakes.
-    \item \textbf{What did not help:} feature selection, relative band power, Hjorth parameters, alpha asymmetry and covariance features.
+    \item \textbf{What did not help:} choosing a subset of the features, and several extra kinds of features from EEG papers (for example, how quickly the signal changes, and differences between the left and right side of the head).
 \end{itemize}
 
 \begin{table}[H]
@@ -203,7 +221,7 @@ The NeuroPawn uses dry electrodes, which affects where they work well:
 \begin{itemize}
     \item \textbf{Hair is the main obstacle.} Without gel, dry electrodes make poor contact through hair. Sites without hair (the forehead and behind the ears) give much cleaner recordings, which is why many consumer headsets put their electrodes there.
     \item \textbf{The easy sites are the misleading ones.} The forehead and temples are exactly where eye and muscle activity dominate. The attention sites in the final layout are under hair, where dry contact is hardest.
-    \item \textbf{Good contact comes first.} A well-seated electrode is worth more than a perfect position. I would check each channel's signal quality (or impedance, if the software shows it) before every recording, and use comb or spring-pin tips at the back of the head if available.
+    \item \textbf{Good contact comes first.} A well-seated electrode is worth more than a perfect position. I would check each channel's signal quality before every recording, and use electrode tips designed to reach through hair at the back of the head if available.
     \item \textbf{Expect lower accuracy.} The MEMA recordings used wet, research-grade electrodes, so these results are a best case for a dry helmet. Comparing each person to themselves and averaging over time should matter even more on noisier data.
 \end{itemize}
 
@@ -254,7 +272,7 @@ Compared with Phase~1, the final numbers are 8.2 points higher for calibrated us
 
 \section{Phase 5: Why Some People Are Harder to Read}
 
-Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 95\% for calibrated users and from 53\% to 91\% for new users. Everyone is above the baseline in both cases, but some only barely. \texttt{subject\_diagnostics.py} looks for the reasons (Figure~\ref{fig:diagnostics}). With only 20 people, these patterns are hints, not proof. The numbers in brackets are correlations from 0 (no relationship) to 1 (perfect relationship).
+Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 95\% for calibrated users and from 53\% to 91\% for new users. Everyone is above the baseline in both cases, but some only barely. \texttt{subject\_diagnostics.py} looks for the reasons (Figure~\ref{fig:diagnostics}). With only 20 people, these patterns are hints, not proof. The numbers in brackets are Spearman correlations.
 \begin{itemize}
     \item \textbf{The common pattern.} For 80--95\% of people, the attentive task shows more theta activity at the top-back and back of the head (P3, P4, O1, O2), and higher theta/alpha and theta/beta ratios at P3 and P4.
     \item \textbf{For some people, the two states just look alike.} How different a person's focused and unfocused windows look (``signal strength'') closely tracks their accuracy (0.81 for calibrated users, 0.70 for new users). People 1, 8, 16 and 19 have the weakest signal.
@@ -293,7 +311,7 @@ Accuracy varies a lot between people (Figure~\ref{fig:subjects}): from 57\% to 9
     \item \textbf{Research-grade data.} The recordings used wet, research-grade electrodes. The NeuroPawn's dry electrodes will be noisier, especially through hair and when the helmet moves, so these results are a best case.
 \end{itemize}
 
-Future work: record with the NeuroPawn helmet in the final layout, using tasks that differ only in attention (for example, the same video watched with ``focus'' versus ``zone out'' instructions), and check that the dry electrodes make good contact. Then add a short labelled setup step for new users, and try deep learning models such as EEGNet.
+Future work: record with the NeuroPawn helmet in the final layout, using tasks that differ only in attention (for example, the same video watched with ``focus'' versus ``zone out'' instructions), and check that the dry electrodes make good contact. Then add a short labelled setup step for new users, and try small neural networks designed for EEG, such as EEGNet.
 
 \section{Conclusion}
 
