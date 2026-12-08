@@ -1,0 +1,640 @@
+\documentclass[12pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{setspace}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{decorations.pathreplacing}
+
+\singlespacing
+\begin{document}
+
+\begin{titlepage}
+    \vspace*{\fill}
+    \begin{center}
+        {\LARGE \bfseries Study Guide:\\Evaluating ML for EEG-Based\\Attention State Classification\par}
+        \vspace{0.8cm}
+        {\large Supplementary material to the report\par}
+        \vspace{1.5cm}
+        {\Large Monir Fathalla\par}
+        \vspace{1cm}
+        {\large December 8, 2026\par}
+    \end{center}
+    \vspace*{\fill}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{How to Use This Guide}
+
+This guide explains every idea the report (\texttt{eeg\_attention\_report.pdf}) relies on, from what an EEG electrode measures to how the models were chosen and tested. It follows the order of the report. The report's Background section gives one-paragraph versions of most of these ideas; this guide goes further, with worked examples.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ll}
+\toprule
+Report section & Read in this guide \\
+\midrule
+Data Acquisition, Background & Sections 2--4 \\
+The Pipeline & Sections 4--5 \\
+Phase 1 and Phase 2 & Sections 6--9 \\
+Phase 3 (electrode locations) & Section 11 \\
+Phase 4 (final results) & Sections 6, 8 and 10 \\
+Phase 5 (differences between people) & Section 12 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The two most important sections are Section~6 (testing models fairly) and Section~11 (the electrode study). Appendix~A has a short self-test and Appendix~B a glossary.
+
+\section{The Project in Brief}
+
+\textbf{Question.} With only what a low-cost 8-electrode, 125~Hz dry EEG helmet (the NeuroPawn) can record, can classical machine learning tell whether someone is focused?
+
+\textbf{Data.} The MEMA dataset: 20 people, each doing 4 rounds, each round with one recording of three tasks. Files are named like \texttt{Subject7\_a3.txt} (person 7, task \texttt{a}, round 3).
+
+\begin{table}[H]
+\centering
+\begin{tabular}{llll}
+\toprule
+Code & Task & Length & Label \\
+\midrule
+\texttt{a} & Watch an ML lecture clip, then answer a question & 5 min & focused \\
+\texttt{r} & Watch a scenery video with relaxing music & 5 min & unfocused \\
+\texttt{n} & Watch a blank video & 1 min & unfocused \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+About 5 of every 11 minutes are focused (46\%), so the two classes are nearly balanced. The recordings have 32 channels: 29 EEG electrodes, a reference electrode (CPz) and two eye-movement channels. Because all 29 positions were recorded, any 8-electrode layout can be simulated by keeping 8 columns. That is what makes the electrode study in Phase~3 possible.
+
+\textbf{Two situations.}
+\begin{itemize}
+    \item \textbf{Calibrated user}: train on rounds 1--3, test on the same person's round~4. This mimics a product with a setup session.
+    \item \textbf{New user}: train on 19 people, test on the 20th, repeated so everyone is tested once (``leave-one-subject-out'').
+\end{itemize}
+Round~4 is the test because it was recorded last. Predicting the future is the honest direction: it includes fatigue, drifting electrodes and changes in how people do the tasks.
+
+\textbf{Results by phase.}
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & Calibrated & New user \\
+\midrule
+Baseline (always guess the more common state) & 55.1\% & 52.4\% \\
+Phase 1: original pipeline & 66.9\% & 58.0\% \\
+Phase 2: method fixed, first layout & 77.2\% & 73.7\% \\
+Phase 4: final layout & 75.1\% & 73.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+The final layout scores slightly below Phase~2 on purpose; Section~11 explains why.
+
+\section{EEG Basics}
+
+\subsection{What an electrode measures}
+When large groups of brain cells fire in sync, their small currents add up to a voltage on the scalp of a few to about 100 millionths of a volt. Each electrode records the difference between itself and the \textbf{reference} electrode (CPz here, which is why its column in the data is constant). The skull blurs the signal, so each electrode picks up a broad patch of brain. That blurring is also why a few electrodes can still capture a lot.
+
+\subsection{Electrode names}
+Names encode position. The letters give the region: \textbf{Fp} forehead, \textbf{F} front, \textbf{C} centre, \textbf{T} side (temporal), \textbf{P} top-back (parietal), \textbf{O} back (occipital). Combined letters sit in between (FC, CP, TP, FT). Odd numbers are on the left, even numbers on the right, and \textbf{z} is the midline. MEMA uses older names for the side electrodes (T3--T6).
+
+\newcommand{\electrodemap}[2]{%
+\begin{tikzpicture}[x=0.82cm,y=0.82cm,
+    el/.style={circle,draw=black!45,fill=white,minimum size=0.56cm,inner sep=0pt,font=\tiny},
+    on/.style={el,fill=black!75,text=white,draw=black!75},
+    ring/.style={el,line width=1.4pt,draw=black}]
+  \draw[black!60] (0,0) circle (3);
+  \draw[black!60] (-0.3,2.96) -- (0,3.45) -- (0.3,2.96);
+  \draw[black!60] (-3.2,0) ellipse (0.2 and 0.55);
+  \draw[black!60] (3.2,0) ellipse (0.2 and 0.55);
+  \foreach \n/\x/\y in {FP1/-0.7/2.7,FP2/0.7/2.7,F7/-2/1.65,F3/-1/1.5,Fz/0/1.45,F4/1/1.5,F8/2/1.65,
+      FT7/-2.5/0.75,FC3/-1.12/0.75,FCz/0/0.72,FC4/1.12/0.75,FT8/2.5/0.75,
+      T3/-2.8/0,C3/-1.25/0,Cz/0/0,C4/1.25/0,T4/2.8/0,
+      TP7/-2.5/-0.75,CP3/-1.12/-0.75,CPz/0/-0.72,CP4/1.12/-0.75,TP8/2.5/-0.75,
+      T5/-2/-1.65,P3/-1/-1.5,Pz/0/-1.45,P4/1/-1.5,T6/2/-1.65,
+      O1/-0.7/-2.65,Oz/0/-2.75,O2/0.7/-2.65}{
+    \edef\cur{\n}%
+    \def\st{el}%
+    \foreach \m in {#1}{\edef\mm{\m}\ifx\mm\cur\gdef\st{on}\fi}%
+    \foreach \m in {#2}{\edef\mm{\m}\ifx\mm\cur\gdef\st{ring}\fi}%
+    \node[\st] at (\x,\y) {\n};
+    \gdef\st{el}%
+  }
+\end{tikzpicture}}
+
+\begin{figure}[H]
+\centering
+\begin{tabular}{cc}
+\electrodemap{F3,Fz,F4,P3,P4,Pz,O1,O2}{Cz,C4,T6} &
+\electrodemap{T6,FP2,T3,TP8,Cz,P3,Pz,F7}{} \\[2pt]
+(a) Final layout & (b) Greedy best 8
+\end{tabular}
+\caption{Top view of the head, nose up, left side on the left. (a) Filled: the final layout. Thick rings: the three electrodes of the first layout (Fz, F3, F4, Cz, C4, P3, T6, O1) that are not in the final layout. (b) The 8 electrodes the greedy search picked, mostly on the forehead, beside the eyes and on the sides of the head (Section~11).}
+\label{fig:map}
+\end{figure}
+
+\subsection{Frequency bands}
+Any signal can be described as a mix of waves of different speeds, measured in hertz (Hz, cycles per second). The \textbf{Fourier transform} measures how strong each speed is. EEG is usually summarized by its power in five bands:
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Band & Range & Linked to \\
+\midrule
+Delta & 0.5--4 Hz & deep sleep; also eye movements and slow drift \\
+Theta & 4--8 Hz & rises at the front midline with concentration; also drowsiness \\
+Alpha & 8--13 Hz & at the back of the head, drops when engaged and rises when relaxed \\
+Beta & 13--30 Hz & active thinking and alertness; muscle tension at the high end \\
+Gamma & 30--45 Hz & easily swamped by jaw and scalp muscle noise \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Signals that are not brain activity}
+\begin{itemize}
+    \item \textbf{Eyes (EOG).} The eyeball acts like a small battery. Moving it or blinking creates large slow voltages, strongest at the forehead and beside the eyes (FP1, FP2, F7, F8). MEMA records horizontal eye movement on two extra channels (HEOL, HEOR); there is no vertical channel, so blinks are only partly captured.
+    \item \textbf{Muscles (EMG).} Jaw clenching and scalp tension add fast noise, strongest at the sides of the head.
+    \item \textbf{Mains hum and drift.} 50/60~Hz electrical hum (above the 45~Hz cutoff) and slow sweat or electrode drift (below the 0.5~Hz cutoff).
+\end{itemize}
+
+\subsection{Wet and dry electrodes}
+MEMA used wet, research-grade electrodes with conductive gel. The NeuroPawn's dry electrodes make worse contact, especially through hair. The easy hairless sites (forehead, temples) are exactly where eye and muscle signals dominate, while the attention sites at the top-back and back of the head are under hair. Every number in the report is therefore a best case for the real helmet.
+
+\section{Signal Processing}
+
+\subsection{Sampling rate and aliasing}
+A signal recorded $n$ times per second can only show waves up to $n/2$~Hz (the \textbf{Nyquist frequency}). At 125 samples per second that is 62.5~Hz, safely above the 45~Hz the project keeps. Faster waves do not disappear: they show up as fake slower ones (\textbf{aliasing}). So simply keeping every 4th sample of the 500~Hz recording would corrupt the bands.
+
+\textbf{Decimation} solves this. \texttt{scipy.signal.decimate} first applies a low-pass filter that removes everything that would alias (above about 50~Hz), and only then keeps every 4th sample. This imitates the NeuroPawn's 125~Hz and makes everything 4 times smaller.
+
+\subsection{Band-pass filter}
+A low-pass filter keeps slow changes, a high-pass keeps fast ones, and a band-pass does both, keeping a range: here 0.5--45~Hz. The project uses a 4th-order \textbf{Butterworth} filter, which keeps the passband flat (no ripples in the frequencies you keep); the order sets how sharp the cutoff is. It is run forwards and then backwards (\texttt{filtfilt}), so the two time shifts cancel and peaks stay where they were. The cost is that it uses future samples, which a live headset cannot do (a limitation the report lists).
+
+\subsection{Windows and overlap}
+Models need fixed-size inputs, so each recording is cut into \textbf{windows}: 4~s long (500 samples), starting every 2~s, so neighbouring windows overlap by half. Overlap gives more frequent predictions, but no new information: two overlapping windows share half their samples. It also makes neighbouring windows near-copies, which matters for testing (Section~6.3).
+
+\subsection{Welch's method}
+The \textbf{power spectrum} says how much power a signal has at each frequency. One Fourier transform of a short noisy window gives a very noisy estimate. \textbf{Welch's method} cuts the window into short overlapping segments, computes the spectrum of each, and averages them. Averaging lowers the noise; longer segments give finer frequency detail.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+ & Window & Segment & Frequency detail & Segments averaged \\
+\midrule
+Phase 1 & 1 s & 0.5 s & 2 Hz & about 3 \\
+Phase 2 onward & 4 s & 1 s & 1 Hz & about 7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+With 2~Hz detail, the whole delta band is one or two noisy numbers. With 4~s windows each band gets several 1~Hz bins averaged over about seven segments. This is the physical reason 4~s windows won.
+
+\section{Features}
+
+From each 4~s window the pipeline computes 11 numbers per electrode, so $8 \times 11 = 88$ features.
+
+\textbf{Band powers (5).} Welch's spectrum summed over each band. Power is strongly right-skewed (one person's alpha can be 10 times another's), so the logarithm is taken. That brings it close to normal and stops a few huge windows from dominating.
+
+\textbf{Band ratios (3).} Alpha/beta, theta/beta and theta/alpha, which earlier studies link to attention and ADHD. They are computed as differences of logs, $\log\alpha - \log\beta$, which treats doubling and halving symmetrically ($+0.69$ and $-0.69$). A linear model could in principle combine the two log powers itself; explicit ratios mainly help tree models, which split on one feature at a time.
+
+\textbf{Signal shape (3).}
+\begin{itemize}
+    \item Standard deviation (as a log): how large the signal is overall.
+    \item Skewness: how lopsided the values are. One-sided spikes such as blinks make it non-zero.
+    \item Kurtosis: how heavy the tails are, which for EEG means how spiky the window is. Artifacts raise it.
+\end{itemize}
+Phase~1 also used each window's mean. After the 0.5~Hz filter every window's mean is about zero, so it carried no information and was dropped.
+
+\section{Testing Models Fairly}
+
+This is the most important idea in the report: \textbf{any choice that looks at the test data makes the test score look better than it really is.} That applies to choosing the model, the features, the window length, the settings and the electrodes.
+
+\subsection{Training, validation and test}
+\begin{itemize}
+    \item \textbf{Training data}: what the model learns from.
+    \item \textbf{Validation data}: used to compare options and choose between them.
+    \item \textbf{Test data}: used once, at the end, to report a number.
+\end{itemize}
+\textbf{K-fold cross-validation} reuses the training data for validation: split it into $k$ parts, train on all but one, score the held-out part, rotate, and average.
+
+\subsection{Why picking by test score inflates results}
+Phase~1 tried 20 combinations and reported the best round-4 score. Each score is the true skill plus some luck from this particular test set. Picking the maximum picks the combination with the luckiest draw, so the reported number is too high even though no single run cheated. It is like taking an exam 20 times and reporting your best grade. With per-person scores spread about $\pm 10$ points, the luck in a 20-person average is a couple of points, about the size of the differences between combinations.
+
+There are four ways test information can leak in:
+\begin{itemize}
+    \item \textbf{Choosing by test score}. Fixed by choosing with cross-validation only.
+    \item \textbf{Preparation steps fitted on test rows} (scaling, feature selection, PCA). Fixed by fitting them inside a scikit-learn \texttt{Pipeline} on training folds only.
+    \item \textbf{Near-copies in training and validation} (overlapping windows of one recording). Fixed by grouped splits.
+    \item \textbf{The same person in training and test} for new users. Fixed by splitting by person.
+\end{itemize}
+
+\subsection{Grouped cross-validation}
+Ordinary k-fold shuffles windows. Window 37 and window 38 of one recording share half their samples, so a shuffled split ``validates'' the model on near-copies of its training data and the score comes out too high. The fix is to keep whole groups together, using the same unit the final test uses.
+
+For calibrated users the groups are rounds (``leave-one-round-out''), with round~4 locked away until the end:
+\begin{table}[H]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+ & Round 1 & Round 2 & Round 3 & Round 4 \\
+\midrule
+CV fold 1 & validate & train & train & locked \\
+CV fold 2 & train & validate & train & locked \\
+CV fold 3 & train & train & validate & locked \\
+\midrule
+Final test & train & train & train & \textbf{test} \\
+\bottomrule
+\end{tabular}
+\end{table}
+For new users the groups are people (\texttt{GroupKFold}).
+
+\subsection{Nested cross-validation}
+For new users, the model is chosen by cross-validation, and that choice must not see the person being tested. Nested cross-validation uses two loops. Take one outer fold, where person 7 is the test person:
+\begin{enumerate}
+    \item Set person 7 aside. Nothing below looks at them.
+    \item \textbf{Inner loop.} Split the other 19 people into 4 groups of about 5. For each of the 55 configurations, train on 3 groups, score the 4th, rotate so each group is scored once, and average.
+    \item The configuration with the best average wins this fold.
+    \item Train the winner on all 19 people and score person 7 once.
+\end{enumerate}
+Repeat with each of the 20 people as the test person and average the 20 test scores. Ordinary k-fold is just the inner loop on its own; nesting adds the outer loop so the test person never influences the choice. Different outer folds can pick different winners; in the final run all 20 picked an ensemble.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.6cm,y=0.6cm]
+  \foreach \s in {1,...,20}{\node[font=\tiny] at (\s,6.1) {\s};}
+  \node[font=\footnotesize,anchor=east] at (0.3,6.1) {person};
+  \foreach \f in {1,...,4}{
+    \node[font=\footnotesize,anchor=east] at (0.3,6-\f) {inner fold \f};
+    \foreach \s in {1,...,20}{
+      \pgfmathtruncatemacro{\idx}{\s<7 ? \s-1 : \s-2}
+      \pgfmathtruncatemacro{\grp}{mod(\idx,4)+1}
+      \ifnum\s=7
+        \draw[black!40,dashed] (\s-0.4,6-\f-0.35) rectangle (\s+0.4,6-\f+0.35);
+      \else
+        \ifnum\grp=\f
+          \fill[black!65] (\s-0.4,6-\f-0.35) rectangle (\s+0.4,6-\f+0.35);
+        \else
+          \draw[black!55,fill=black!8] (\s-0.4,6-\f-0.35) rectangle (\s+0.4,6-\f+0.35);
+        \fi
+      \fi}
+  }
+  \node[font=\footnotesize,anchor=east] at (0.3,0.6) {final fit};
+  \foreach \s in {1,...,20}{
+    \ifnum\s=7
+      \fill[black] (\s-0.4,0.25) rectangle (\s+0.4,0.95);
+      \draw[white,line width=1pt] (\s-0.25,0.4) -- (\s+0.25,0.8) (\s-0.25,0.8) -- (\s+0.25,0.4);
+    \else
+      \draw[black!55,fill=black!8] (\s-0.4,0.25) rectangle (\s+0.4,0.95);
+    \fi}
+\end{tikzpicture}
+\caption{Nested cross-validation for one outer fold (test person 7). Light: training. Dark: inner validation. Dashed: not used. Bottom row: the chosen configuration is trained on the 19 light people and tested once on person 7 (crossed). The group assignment is illustrative.}
+\end{figure}
+
+\subsection{Scores}
+The \textbf{baseline} always predicts the more common class in training: 55.1\% for calibrated users and 52.4\% for new users. Any model has to beat it.
+
+The other scores are easiest to see on one example: a person's round~4 with 100 windows, 45 focused and 55 unfocused, scored for a lazy model that always says ``unfocused'' and for a real model.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & Lazy model & Real model \\
+\midrule
+Focused windows called focused & 0 of 45 & 33 of 45 \\
+Unfocused windows called unfocused & 55 of 55 & 42 of 55 \\
+Windows called focused that really were & -- & 33 of 46 \\
+\midrule
+Accuracy & 55\% & 75\% \\
+Balanced accuracy & 50\% & 74.8\% \\
+Macro F1 & 0.355 & 0.748 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{itemize}
+    \item \textbf{Accuracy} is the share of windows that are right. The lazy model gets 55\% without learning anything.
+    \item \textbf{Recall} for a class is the share of that class the model finds. Real model: focused recall $33/45 = 73.3\%$, unfocused recall $42/55 = 76.4\%$.
+    \item \textbf{Balanced accuracy} is the average of the two recalls: $(0\% + 100\%)/2 = 50\%$ for the lazy model and $(73.3\% + 76.4\%)/2 = 74.8\%$ for the real one. Guessing one class always gives exactly 50\%, whatever the class sizes.
+    \item \textbf{Precision} for a class is the share of the model's guesses for that class that were right. The real model called 46 windows focused and 33 were, so focused precision is 71.7\%.
+    \item \textbf{F1} combines both: $F1 = 2PR/(P+R)$. It is only high if precision and recall are both high, and 0 if either is 0. Real model, focused: $2 \cdot 0.717 \cdot 0.733 / (0.717 + 0.733) = 0.725$.
+    \item \textbf{Macro F1} averages the F1 of the two classes with equal weight. The lazy model's focused F1 of 0 pulls its macro F1 down to 0.355.
+    \item The report gives each score as the \textbf{average $\pm$ standard deviation over the 20 people}. The standard deviation shows how much people differ, which is a result in itself.
+\end{itemize}
+
+\textbf{Balanced class weights.} With \texttt{class\_weight='balanced'}, a mistake on the rarer class costs more during training: each class gets weight $n / (2 \times \text{its count})$, about 1.09 for focused and 0.93 for unfocused here. Without it, a model can lower its training error just by leaning toward the bigger class.
+
+\subsection{How the window length was chosen}
+The 1, 2 and 4~s comparison in Phase~2 used the new setup, not the Phase~1 models. One fixed pipeline was run for every window length: per-person standardization (Section~7), LightGBM with 200 trees, and 5~s averaging (Section~9), scored by cross-validation on rounds 1--3 only. Holding the model fixed means the window length is the only thing that changes. The window was chosen with LightGBM, and another model could prefer a different length, but 4~s won by a clear margin in every column.
+
+\section{Comparing Each Person to Themselves}
+
+EEG strength differs a lot between heads because of skull thickness, hair, electrode contact and anatomy. One person's ``relaxed'' alpha can be stronger than another's ``focused'' alpha. A model trained on other people then learns \emph{who} rather than \emph{what state}.
+
+\texttt{StandardScaler} rescales each feature to mean 0 and standard deviation 1 using the whole training set. The project does the same \emph{separately for each person}:
+\[ z = \frac{x - \text{this person's average}}{\text{this person's standard deviation}} \]
+After this, $+1$ means ``one standard deviation above this person's own usual level''. Which rows may be used to compute the average and spread matters:
+\begin{itemize}
+    \item \textbf{Calibrated users}: rounds 1--3 only (within cross-validation, only the training rounds). Round~4 is rescaled with those numbers but never contributes to them.
+    \item \textbf{New users}: the new person is rescaled with their own numbers. No labels are used, so in a product this would be a short unlabelled setup recording.
+\end{itemize}
+On its own this raised new-user accuracy from 57.4\% to 61.8\%. In the evaluation the new person's average and spread come from all of their data, about 45 minutes; a real setup session would be a few minutes, so the real-world number would be a little lower (a limitation the report lists).
+
+\section{The Models}
+
+Every model here outputs a probability that a window is focused, and a window is called focused if that probability is at least 0.5. Probabilities, not hard labels, are what make ensembles and averaging over time possible.
+
+\subsection{Bias and variance}
+A model's error comes from \textbf{bias} (too simple to capture the pattern) and \textbf{variance} (so flexible that it fits the noise in this particular training set). EEG is noisy and each person has only about 1,000 training windows, so variance is the main enemy. Most settings in the project push models toward being simpler and more stable.
+
+\subsection{How LDA works}
+LDA (linear discriminant analysis) is easiest to build up from one feature to many.
+
+\textbf{One feature.} Suppose the only feature is alpha power at Pz. The values for unfocused windows form a bell curve, and the values for focused windows form another, shifted lower because alpha drops when people engage. LDA assumes both curves have the \emph{same width}. A new window is labelled by whichever curve is taller at its value. With equal widths and equal priors, that is simply whichever average is closer, so the boundary sits at the midpoint between the two averages.
+
+\textbf{Two features.} Now use theta at Fz and theta at F3. These rise and fall together, so each class's cloud is a tilted ellipse rather than a circle. LDA estimates one shared ellipse shape, the \textbf{covariance}: how much each feature varies and how strongly the features move together. Distance is then measured in units of that spread, so a step along the long axis of the ellipse counts as small and a step across it counts as large.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.9cm,y=0.9cm]
+  \draw[black!25] (0,0) rectangle (9,6.25);
+  \draw[black!40,thin,rotate around={30:(3.375,2.125)}] (3.375,2.125) ellipse (3.5 and 1.1);
+  \draw[black!80,thick,rotate around={30:(3.375,2.125)}] (3.375,2.125) ellipse (1.75 and 0.55);
+  \draw[black!40,thin,dashed,rotate around={30:(5.375,3.875)}] (5.375,3.875) ellipse (3.5 and 1.1);
+  \draw[black!80,thick,dashed,rotate around={30:(5.375,3.875)}] (5.375,3.875) ellipse (1.75 and 0.55);
+  \draw[line width=1.2pt] (0,2.735) -- (9,3.28) node[below left,font=\footnotesize,fill=white,inner sep=1pt] {LDA boundary};
+  \fill (3.375,2.125) circle (2.5pt);
+  \node[font=\footnotesize,fill=white,inner sep=1pt,anchor=north west] at (3.5,1.95) {unfocused centre};
+  \fill (5.375,3.875) circle (2.5pt);
+  \node[font=\footnotesize,fill=white,inner sep=1pt,anchor=south west] at (5.5,4.05) {focused centre};
+  \draw[black!60,densely dotted] (3.5,3.75) -- (3.375,2.125);
+  \draw[black!60,densely dotted] (3.5,3.75) -- (5.375,3.875);
+  \draw[fill=white,thick] (3.5,3.75) circle (3.5pt);
+  \node[font=\footnotesize] at (2.0,4.9) {new window};
+  \draw[thin] (2.4,4.7) -- (3.38,3.86);
+  \node[font=\footnotesize,anchor=north] at (4.5,-0.05) {theta at Fz $\rightarrow$};
+  \node[font=\footnotesize,anchor=south,rotate=90] at (-0.05,3.1) {theta at F3 $\rightarrow$};
+\end{tikzpicture}
+\caption{Two classes with the same tilted shape (solid: unfocused, dashed: focused; inner ellipses at 1 standard deviation, outer at 2). The new window is nearer the unfocused centre in straight-line distance (65 vs.\ 75 units), but it lies along the focused cloud's long axis: measured in units of spread it is 1.8 from the focused centre and 2.5 from the unfocused one. LDA calls it focused.}
+\label{fig:lda}
+\end{figure}
+
+\textbf{Why the boundary is straight.} Because both classes share one ellipse shape, the curved parts of the two ``how far am I from each centre'' formulas cancel when they are subtracted. What remains is a weighted sum of the features:
+\[ \text{score} = w \cdot x + b, \qquad w = \Sigma^{-1}(\mu_{\text{focused}} - \mu_{\text{unfocused}}) \]
+where $\mu$ are the class averages and $\Sigma$ is the shared covariance. A positive score means focused, and the probability is an S-shaped (sigmoid) function of the score, the same curve logistic regression uses. With 88 features the boundary is a flat plane instead of a line, but the idea is the same.
+
+\textbf{What $\Sigma^{-1}$ does.} Multiplying by the inverse covariance down-weights noisy features and shares weight between features that move together. Theta at F3 and theta at Fz carry largely the same information; a model that treated them as independent would count that evidence twice.
+
+\textbf{Compared to Gaussian naive Bayes.} Naive Bayes also fits a bell curve per class, but it assumes all features are independent: its ellipses can only be axis-aligned, never tilted. On EEG features, which are strongly linked across electrodes and bands, that double-counting makes it overconfident. LDA allows the tilt but requires both classes to share it.
+
+\textbf{Priors.} LDA's score also includes each class's prior probability, normally taken from the class sizes. \texttt{priors=[0.5, 0.5]} treats focused and unfocused as equally likely, LDA's version of balanced class weights.
+
+\textbf{Shrinkage.} The covariance of 88 features holds 88 variances and 3,828 pairwise relationships, all estimated from about 1,000 noisy windows per person. Many of those numbers are mostly noise, and inverting a noisy covariance amplifies it. Shrinkage blends the estimate with a much simpler one that keeps the variances but ignores the relationships:
+\[ \hat\Sigma = (1-\alpha)\,S + \alpha \cdot (\text{average variance}) \cdot I \]
+$\alpha = 0$ trusts the raw estimate $S$ completely; $\alpha = 1$ ignores all relationships. The setting \texttt{shrinkage='auto'} picks $\alpha$ from the data with the Ledoit-Wolf formula, so there is nothing to tune. This is the same trade of a little bias for much less variance as regularization in logistic regression.
+
+\textbf{Why it suits this project.} It trains in milliseconds, has no settings to tune and rarely overfits, and its assumption (two clouds of the same shape) fits log band powers after per-person standardization reasonably well. That made it a strong per-person model and the scoring model for the hundreds of runs in the electrode study.
+
+\subsection{The other models}
+\begin{itemize}
+    \item \textbf{Logistic regression}: also a weighted sum passed through a sigmoid, fitted directly to the labels with a penalty on large weights. \texttt{C} is the inverse of the penalty: \texttt{C=0.01} is strongly regularized, \texttt{C=1} mildly.
+    \item \textbf{KNN}: labels a window by its $k$ nearest training windows. Small $k$ gives jagged boundaries, so the project tried $k = 15$ and $51$. It never won: in 88 dimensions ``nearest'' is noisy.
+    \item \textbf{Random forest}: many decision trees, each trained on a random half of the rows and choosing among random features at each split; averaging them lowers variance. A minimum of 10 windows per leaf stops trees from memorizing noise.
+    \item \textbf{LightGBM}: a fast version of gradient boosting. Trees are added one at a time, each correcting the mistakes of the trees before it, with a small learning rate. The number of leaves per tree, random row and feature sampling, and a penalty keep it from overfitting.
+    \item \textbf{Soft-voting ensemble}: averages the predicted probabilities of its members.
+\end{itemize}
+
+\subsection{Linear and tree models make different mistakes}
+\begin{itemize}
+    \item \textbf{Linear models} (LDA, logistic regression) use one weighted sum and one straight boundary. They are smooth and stable, so they carry over well to new people. But they cannot express bends, thresholds or ``this only matters when that is high''.
+    \item \textbf{Tree models} (random forest, LightGBM) cut the data into boxes with yes/no thresholds. They capture bends and interactions, but their boundaries are jagged and can latch onto quirks of the training people.
+\end{itemize}
+Because their errors land on different windows, averaging their probabilities fixes some of them. If LDA says 0.80 focused and LightGBM, unsure, says 0.45, the average of 0.625 still lands on the right side. That is why an ensemble won every outer fold for new users and added 1.4 points.
+
+\subsection{Feature selection}
+Phase~1 compared five ways of choosing features: all of them; ANOVA (keep features whose averages differ most between classes); random-forest importance (keep features the forest relies on most); correlation with the label; and PCA (combine features into fewer uncorrelated components that keep 95\% of the variance, without looking at labels). In Phase~2 these were refitted on every training fold inside a \texttt{Pipeline}, and keeping all 88 features won everywhere. With regularized models 88 features is not too many, and choosing features from noisy labels throws away weak but useful signals. Several extra feature types from EEG papers also did not help.
+
+\subsection{Training pool}
+For calibrated users, cross-validation also compared training on \emph{only that person} with one \emph{pooled} model trained on rounds 1--3 of all 20 people (each standardized against themselves). The pooled LightGBM with 500 trees won narrowly (71.7\% vs.\ 71.5\%). It is still a fair calibrated-user test, since nobody's round~4 is ever used for training.
+
+\section{Averaging Predictions Over Time}
+
+A person's state lasts minutes, but each 4~s window is a noisy guess. The report averages each window's predicted probability with those of the previous windows of the same recording:
+\[ \bar p_t = \tfrac{1}{3}\,(p_t + p_{t-1} + p_{t-2}) \]
+Three windows, one every 2~s, cover about 5~s of predictions.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[x=0.62cm,y=0.62cm]
+  \foreach \i in {0,...,8}{
+    \pgfmathsetmacro{\st}{2*\i}
+    \pgfmathsetmacro{\yy}{ifthenelse(mod(\i,2)==0,3.4,2.4)}
+    \ifnum\i>5
+      \fill[black!75] (\st,\yy) rectangle (\st+4,\yy+0.7);
+      \node[font=\tiny,white] at (\st+2,\yy+0.35) {w\the\numexpr\i+1\relax};
+    \else
+      \draw[black!50,fill=black!10] (\st,\yy) rectangle (\st+4,\yy+0.7);
+      \node[font=\tiny] at (\st+2,\yy+0.35) {w\the\numexpr\i+1\relax};
+    \fi}
+  \draw (0,0) -- (20,0);
+  \foreach \t in {0,2,...,20}{\draw (\t,0) -- (\t,-0.2) node[below,font=\tiny] {\t};}
+  \node[font=\footnotesize] at (10,-1.1) {seconds into the recording};
+  \draw[decorate,decoration={brace,amplitude=5pt,mirror}] (12,1.6) -- (20,1.6)
+    node[midway,below=5pt,font=\footnotesize] {the decision at 20 s uses 12--20 s of EEG};
+\end{tikzpicture}
+\caption{4~s windows starting every 2~s. The three dark windows are averaged for the prediction at 20~s.}
+\end{figure}
+
+\begin{itemize}
+    \item It only looks backward, so it would also work live.
+    \item It restarts at each recording, so it never blends a relaxed recording into an attentive one.
+    \item The 5~s length was fixed in advance. The report's appendix shows longer averaging would score higher on the test set, but choosing it from that curve would be tuning on the test data.
+\end{itemize}
+It adds about 4--5 points in both situations. Two caveats: the averaged decision actually looks at about 8~s of EEG, so a live system reacts with a few seconds' delay; and in this dataset the label never changes within a 1--5 minute recording, which is the best case for averaging.
+
+\section{How the Numbers Build Up}
+
+The report's numbers come from different steps, each measured differently. For example, Phase~2 shows 68.5\% and 70.6\% for 4~s windows (Table~1 of the report) but 77.2\% as the final result. Here is the same chain for the final layout, for calibrated users, from the saved results:
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcl}
+\toprule
+Step & Score & What changed \\
+\midrule
+Single 4 s window, fixed LightGBM (CV) & 66.7\% & \\
++ 5 s averaging (CV) & 68.9\% & averaging (Section 9) \\
++ best of 55 configurations (CV) & 71.7\% & better model (Section 8) \\
+Final test on round 4 & \textbf{75.1\%} & different measurement \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The last step is not a model change. Cross-validation and the test measure different things:
+\begin{enumerate}
+    \item \textbf{More training data.} In cross-validation each model trains on only 2 rounds, because the third is being validated. The final model trains on all 3.
+    \item \textbf{Cross-validation includes the hardest round.} People are still settling in during round~1. With a per-person LDA trained on the other three rounds, held-out accuracy was 69.9\% for round 1, 74.0\% for round 2, 77.9\% for round 3 and 73.7\% for round 4. The cross-validation average includes predicting round~1; the test is only round~4.
+    \item \textbf{Chance.} Per-person scores spread about $\pm 10$ points, so a 20-person average itself moves by about $\pm 2.4$ points.
+\end{enumerate}
+This is how the method is meant to work: cross-validation is only used to \emph{choose}, and round~4 is the one-time final measurement. It was never used to choose anything, so 75.1\% is a fair number even though it is higher than the cross-validation scores.
+
+\section{The Electrode Layout Study}
+
+The NeuroPawn's electrodes can be moved, so where to put 8 of them is a choice that can be tested. The main lesson of this part is about \textbf{confounds}.
+
+\subsection{Searching}
+There are 4,292,145 ways to choose 8 of 29 electrodes, too many to test. The \textbf{greedy} search starts with none and repeatedly adds the electrode that most improves the cross-validation score on rounds 1--3, up to 16. That takes about 340 evaluations. It is not guaranteed to find the best set, but it is a reasonable shortcut. The score is the average of a calibrated-user and a new-user cross-validation, both with LDA because it is fast enough to run hundreds of times.
+
+\subsection{Comparing with random layouts}
+To judge whether a layout is good or just average, 300 random 8-electrode layouts are scored the same way. The attention layout with C3/C4 beats 19\% of them and the final layout 61\%. The greedy set looks best, but it was chosen using this same score, so its position is optimistic (the same problem as in Section~6.2).
+
+\subsection{Testing on round 4 with the Wilcoxon test}
+The named layouts are then tested on round~4, which the search never saw, and each is compared to the attention layout with a \textbf{Wilcoxon signed-rank test}. Here is how it works on 5 people:
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ccccc}
+\toprule
+Person & Layout A & Layout B & B $-$ A & Rank of $|$B $-$ A$|$ \\
+\midrule
+1 & 70\% & 74\% & $+4$ & 3 \\
+2 & 80\% & 81\% & $+1$ & 1 \\
+3 & 65\% & 63\% & $-2$ & 2 \\
+4 & 60\% & 69\% & $+9$ & 5 \\
+5 & 75\% & 81\% & $+6$ & 4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{enumerate}
+    \item For each person, subtract: accuracy with layout B minus accuracy with layout A. Drop zero differences.
+    \item Rank the differences by size, ignoring the sign.
+    \item Add up the ranks of the positive differences ($3 + 1 + 5 + 4 = 13$) and of the negative ones ($2$).
+    \item If the layouts were really equal, each difference would be as likely positive as negative, and the two sums would be similar. The p-value is the chance of an imbalance at least this large if that were true.
+\end{enumerate}
+It is \textbf{paired}: each person is compared with themselves, which cancels out the large differences between people. It uses \textbf{ranks}, so one extreme person cannot dominate and no normal distribution is assumed. It is the paired version of the Mann-Whitney U test, which compares two separate groups.
+
+\subsection{The confound}
+A \textbf{confound} is something that differs between the classes along with the thing you care about. The greedy search picked T6, FP2, T3, TP8 and F7: forehead, eye-adjacent and side-of-head sites (Figure~\ref{fig:map}b). The reason lies in the tasks:
+\begin{itemize}
+    \item The attentive task is a lecture with slides and speech; the relaxed task is scenery with music.
+    \item Reading slides moves the eyes, which shows up at the forehead and beside the eyes. The two eye channels alone score 63--66\%.
+    \item Speech and music are processed by the hearing areas under the side electrodes.
+\end{itemize}
+So those sites partly detect \emph{which video is playing}, not \emph{how focused} the person is. A model that relies on them scores well on this dataset but would fail in real use, where focus and video are not tied together.
+
+\subsection{Removing the eye signal}
+To test this, the eye signal is removed from every EEG channel. For each recording, a linear regression predicts each EEG channel from the two eye channels, and only what the eyes cannot explain (the residual) is kept. After that, the greedy set's lead over the attention layout roughly halves and could be due to chance (Wilcoxon $p \approx 0.11$, compared with $p \approx 0.002$ before). The final layout barely changes. Two limits: blinks are only partly removed because there is no vertical eye channel, and the regression can also remove some real brain signal that happens to match the eye channels.
+
+\subsection{The decision}
+The report only considers research-backed attention sites and lets cross-validation choose among them. Moving C3/C4 (over the movement area of the brain) to P3/P4 (part of the attention network) won in both situations and held up on round~4. The resulting final layout covers front-midline theta, the top-back attention network and back-of-head alpha.
+
+The first layout, with T6, scored higher, so this choice rests on a scientific judgment (side and eye sites measure the stimulus) and not on scores alone. No layout fully escapes the confound either: the back-of-head sites O1 and O2 also see two different videos. Only a different experiment, with the same video and different attention instructions, could fully separate attention from the stimulus.
+
+\section{Why Some People Are Harder to Read}
+
+Accuracy ranges from 57\% to 95\% for calibrated users and from 53\% to 91\% for new users. Phase~5 measures several properties for each person and checks which ones track accuracy.
+
+\begin{itemize}
+    \item \textbf{Signal strength.} For each feature, Cohen's $d$ measures how far apart the focused and unfocused averages are, in units of standard deviation:
+    \[ d = \frac{\text{mean}_{\text{focused}} - \text{mean}_{\text{unfocused}}}{\text{pooled standard deviation}} \]
+    Signal strength is the average size of $d$ over a person's 10 most different features.
+    \item \textbf{Typicality.} The correlation between a person's 88 values of $d$ and the average of the other 19 people's. Low means their ``focus signature'' is unusual.
+    \item \textbf{Pattern stability.} The correlation between a person's $d$ values in rounds 1--3 and in round~4.
+    \item \textbf{Noise bursts.} The share of windows whose size is more than 3 robust standard deviations above the person's median. ``Robust'' means the spread is measured with the median absolute deviation, so the bursts being counted do not inflate the yardstick.
+\end{itemize}
+
+\textbf{Spearman correlation} measures whether these track accuracy:
+\begin{enumerate}
+    \item Rank the 20 people by the property, for example signal strength, from 1 to 20.
+    \item Rank the same people by accuracy.
+    \item Compute ordinary Pearson $r$ on the two columns of ranks.
+\end{enumerate}
+$\rho = 1$ means the two orders match exactly; 0 means no relationship. It asks ``when one goes up, does the other tend to go up?'' without needing a straight-line relationship, and one unusual person can move it by only a few ranks, which matters with 20 people.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lcc}
+\toprule
+ & \multicolumn{2}{c}{Spearman $\rho$ with accuracy} \\
+Property & Calibrated & New user \\
+\midrule
+Signal strength & \textbf{0.81} & 0.70 \\
+Typicality & 0.36 & \textbf{0.71} \\
+Pattern stability & 0.58 & 0.38 \\
+Noise bursts & 0.03 & 0.23 \\
+Muscle (gamma) share & 0.23 & 0.25 \\
+\bottomrule
+\end{tabular}
+\end{table}
+For some people the two states simply look alike. Unusual people can be read after calibration but not as new users, because the crowd's pattern does not fit them. For a few, the pattern changes between rounds. Noise was not the explanation. With 20 people these are hints, not proof.
+
+\newpage
+\appendix
+\section{Self-Test}
+
+\begin{enumerate}
+    \item Why can't you just keep every 4th sample to go from 500 to 125~Hz?
+    \item Why did 4~s windows beat 1~s windows?
+    \item Why is picking the best of 20 combinations by test score a problem, even if no single run cheated?
+    \item Why not use plain k-fold cross-validation over all windows?
+    \item In nested cross-validation, what does the inner loop decide and what does the outer loop measure?
+    \item A model scores 55\% accuracy and 50\% balanced accuracy. What is it probably doing?
+    \item Is standardizing a new user with their own average and spread a form of leakage?
+    \item Why does LDA draw a straight boundary, and how does it differ from Gaussian naive Bayes?
+    \item Why can an average of LDA and LightGBM beat both?
+    \item Why is the final test score higher than the cross-validation score?
+    \item Why did the greedy search pick side and forehead electrodes, and why were they not used?
+    \item Why a paired Wilcoxon test rather than comparing the two averages?
+\end{enumerate}
+
+\subsection*{Answers}
+\begin{enumerate}
+    \item Waves between 62.5 and 250~Hz would alias into the 0--62.5~Hz range and corrupt the bands. Decimation filters them out first.
+    \item 4~s windows give 1~Hz frequency detail averaged over about 7 segments, against 2~Hz from about 3 segments. Slow bands like delta and theta are measured much more reliably.
+    \item The maximum of noisy scores is biased upward. Choosing is a form of fitting, so it must use validation data, not test data.
+    \item Neighbouring windows overlap and are near-copies. They would land in both training and validation and inflate the score. Splitting by round or by person avoids this.
+    \item The inner loop, using only the 19 training people, decides which configuration to use. The outer loop measures how well that whole procedure works on a person it never saw.
+    \item Always guessing the bigger class: 100\% recall on one class and 0\% on the other average to exactly 50\%.
+    \item No labels are used, so it is an unlabelled setup step, not label leakage. It is mildly optimistic because it uses all of the person's data instead of a short recording.
+    \item Both classes share one ellipse shape, so the curved terms cancel and the score is a weighted sum. Naive Bayes assumes features are independent (axis-aligned shapes) and double-counts linked features; LDA allows the tilt.
+    \item Linear and tree models make different mistakes, so averaging their probabilities cancels some errors.
+    \item The final model trains on 3 rounds instead of 2, cross-validation includes the hardest round (round~1), and a 20-person average moves by a couple of points by chance.
+    \item They pick up eye movements (reading slides) and hearing (speech vs.\ music), which identify the video rather than attention. After removing the eye signal, their advantage could be due to chance.
+    \item The same 20 people are scored under both layouts. Comparing each person with themselves removes the large differences between people, and ranks avoid assuming a normal distribution.
+\end{enumerate}
+
+\section{Glossary}
+
+\begin{description}
+    \item[Aliasing] Fast waves appearing as fake slow ones after sampling too slowly.
+    \item[Balanced accuracy] The average recall of the two classes; 50\% is chance.
+    \item[Band power] How much of the signal falls in one frequency band.
+    \item[Bias and variance] Error from a model being too simple, and from it being too sensitive to the particular training data.
+    \item[Cohen's $d$] The difference of two averages in units of standard deviation.
+    \item[Confound] Something that differs between classes along with the thing you want to measure.
+    \item[Covariance] How much features vary and how strongly they move together.
+    \item[Cross-validation] Rotating which part of the training data is held out for scoring.
+    \item[Decimation] Low-pass filtering, then keeping every $n$-th sample.
+    \item[EOG / EMG] Electrical signals from the eyes / muscles.
+    \item[Grouped cross-validation] Cross-validation that keeps whole rounds or people on one side of each split.
+    \item[Leakage] Test or validation information influencing training or choices.
+    \item[Nested cross-validation] An inner cross-validation that chooses the model inside each fold of an outer one that measures performance.
+    \item[Nyquist frequency] Half the sampling rate; the fastest wave that can be represented.
+    \item[Precision / recall] Share of a class's guesses that are right / share of a class that is found.
+    \item[Reference electrode] The electrode all others are measured against (CPz).
+    \item[Shrinkage] Pulling a noisy estimate toward a simpler one to make it more stable.
+    \item[Soft voting] Averaging the predicted probabilities of several models.
+    \item[Spearman's $\rho$] Pearson's correlation computed on ranks.
+    \item[Welch's method] Estimating the power spectrum by averaging over overlapping segments.
+    \item[Wilcoxon signed-rank test] A rank-based test for paired differences.
+    \item[z-score] $(x - \text{average}) / \text{standard deviation}$.
+\end{description}
+
+\end{document}
