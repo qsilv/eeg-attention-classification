@@ -4,7 +4,7 @@ Classical machine learning for classifying focused vs. unfocused mental states
 from EEG, restricted to what a budget 8-channel, 125 Hz headset (NeuroPawn: a helmet
 with 8 movable dry electrodes) can record. The report is [`eeg_attention_report.pdf`](eeg_attention_report.pdf)
 (source: `report.tex`).
-A supplementary [study guide](study_guide.pdf) (source: `study_guide.tex`) explains
+A supplementary [study guide](study_guide.md) explains
 every concept the report relies on, from EEG basics to nested cross-validation.
 
 ## Dataset
@@ -123,7 +123,7 @@ subject_diagnostics.py   # per-subject signal strength, typicality, per-round ac
 channel_selection.py     # greedy search for the best 8 of the 29 EEG electrodes + EOG check
 run_pipeline.bat         # runs the main pipeline and diagnostics
 report.tex               # report source -> eeg_attention_report.pdf
-study_guide.tex          # study guide source -> study_guide.pdf
+study_guide.md           # supplementary study guide for the report
 results/figures/         # figures used by the report
 results/metrics/         # CSV / JSON result tables
 Papers/                  # reference papers
